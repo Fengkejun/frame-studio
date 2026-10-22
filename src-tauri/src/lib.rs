@@ -1,15 +1,26 @@
 mod commands;
+mod menus;
 mod workflow;
 
 pub fn run() {
     tauri::Builder::default()
-        .setup(workflow::init)
+        .setup(|app| {
+            workflow::init(app)?;
+            menus::init(app)?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             workflow::agent::start_agent,
             workflow::agent::stop_agent,
             workflow::agent::resume_agent,
+            workflow::agent::series::decide_agent,
             workflow::agent::get_agent_session,
             workflow::agent::list_agent_sessions,
+            workflow::agent::history::update_agent_history,
+            workflow::agent::history::purge_agent_history,
+            workflow::agent::history::batch_agent_history,
+            workflow::agent::preflight::check_agent_readiness,
+            menus::show_edit_context_menu,
             workflow::agent::get_agent_config,
             workflow::agent::save_agent_config,
             workflow::agent::skills::list_agent_skills,

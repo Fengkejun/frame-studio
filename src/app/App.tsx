@@ -12,6 +12,7 @@ import './styles.css'
 import { isDesktop } from '@/shared/lib/desktop'
 import { AgentPage } from '@/features/agent/AgentPage'
 import { listWorkflows } from '@/features/workflow/api'
+import { AppContextMenus } from '@/shared/ui/AppContextMenus'
 
 type Page = 'agent' | 'workspace' | 'workflow' | 'connections' | 'settings'
 type WorkflowTab = 'shots' | 'images' | 'videos' | 'timeline'
@@ -48,6 +49,7 @@ export function App() {
     <div
       className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${page === 'workflow' ? 'workflow-shell' : ''} ${page === 'agent' ? 'agent-shell' : ''}`}
     >
+      <AppContextMenus onNavigate={setPage} onSidebar={toggleSidebar} />
       <a className="skip-link" href="#main-content">
         跳转到主要内容
       </a>

@@ -54,12 +54,14 @@ npm run desktop:lint          # Rust Clippy，警告视为错误
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 npm run tauri -- build --debug --no-bundle  # 本地调试可执行文件
 npm run test:desktop           # Windows 原生冒烟测试，需要先构建上面的程序
-npm run test:agent             # Agent 自动制作、图像输入与真正重启恢复（本地模拟服务）
+npm run test:agent             # macOS/Windows Agent 原生链路与重启恢复（本地模拟服务）
 npm run test:macos             # macOS .app 启动和内嵌 FFmpeg 冒烟测试
 npm run desktop:build         # 发布构建和当前平台安装包
 ```
 
 Windows 浏览器测试默认使用已安装的 Edge；其他系统先执行 `npx playwright install chromium`。可用 `PLAYWRIGHT_BROWSER_CHANNEL` 环境变量指定浏览器通道。浏览器测试不替代真实 Tauri / IPC 验证。
+
+macOS 的 `test:agent` 自动构建带 `native-smoke` 功能的调试程序，在真实 Tauri 进程内验证原生执行器（不是 WebView 界面自动化）。先准备 `src-tauri/binaries/` 中对应架构的 FFmpeg/FFprobe；报告与成片保存在 `artifacts/macos-agent-*`。测试使用本机协议服务，不调用收费模型。测试入口需要显式编译功能、启动标记和隔离数据目录，发布版不包含该入口。详见 [Agent 验证记录](docs/agent-workflow.md#验证)。
 
 Windows 调试程序：`src-tauri/target/debug/frame-studio.exe`。
 发布程序与安装包：`src-tauri/target/release/` 和其中的 `bundle/`。

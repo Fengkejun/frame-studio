@@ -182,6 +182,9 @@ fn get_key(p: &Provider) -> AppResult<Option<String>> {
         .map(Some)
         .map_err(|_| "无法读取 API Key，请在模型连接中重新保存密钥".into())
 }
+pub(super) fn check_saved_key(p: &Provider) -> AppResult<()> {
+    get_key(p).map(|_| ())
+}
 fn client(timeout: u64) -> AppResult<Client> {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -199,6 +202,8 @@ async fn response_json(mut response: reqwest::Response) -> AppResult<Value> {
         return Err(match status {
             401 | 403 => format!("认证失败（HTTP {status}），请检查 API Key 与模型权限"),
             429 => "服务限流或额度不足，请稍后手动重试".into(),
+            408 | 504 | 524 => format!("文本模型服务响应超时（HTTP {status}），可能是上游繁忙或生成耗时过长；这不一定是 API 地址错误。请核实服务记录后稍后重试，或改用响应更快的文本模型；未自动重试"),
+            500..=599 => format!("模型服务暂时异常（HTTP {status}），请核实服务状态后稍后手动重试"),
             300..=399 => "服务发生重定向，请填写最终 API 地址".into(),
             _ => format!("模型服务返回 HTTP {status}，请检查服务地址与模型配置"),
         });
@@ -547,6 +552,16 @@ mod tests {
             },
             server,
         )
+    }
+
+    #[tokio::test]
+    async fn timeout_reports_upstream_delay_without_misdiagnosing_the_address() {
+        let (provider, server) = reply_fixture("524 A Timeout Occurred", "{}");
+        let error = probe(&provider).await.unwrap_err();
+        server.join().unwrap();
+        assert!(error.contains("文本模型服务响应超时（HTTP 524）"));
+        assert!(error.contains("不一定是 API 地址错误"));
+        assert!(error.contains("未自动重试"));
     }
 
     #[tokio::test]

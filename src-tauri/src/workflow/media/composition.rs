@@ -42,6 +42,8 @@ pub struct TimelineClip {
     pub trim_start_ms: u32,
     pub trim_end_ms: u32,
     pub caption: String,
+    #[serde(default)]
+    pub crop: presentation::FrameCrop,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -103,11 +105,35 @@ pub(super) fn binary(name: &str) -> PathBuf {
     } else {
         name.to_owned()
     };
-    if let Ok(exe) = std::env::current_exe() {
-        let sibling = exe.with_file_name(&filename);
+    let prepared = if cfg!(debug_assertions) {
+        Some(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries")
+                .join(format!(
+                    "{name}-{}{}",
+                    env!("FRAME_STUDIO_BUILD_TARGET"),
+                    if cfg!(windows) { ".exe" } else { "" }
+                )),
+        )
+    } else {
+        None
+    };
+    resolve_binary(
+        &filename,
+        std::env::current_exe().ok().as_deref(),
+        prepared.as_deref(),
+    )
+}
+
+fn resolve_binary(filename: &str, executable: Option<&Path>, prepared: Option<&Path>) -> PathBuf {
+    if let Some(exe) = executable {
+        let sibling = exe.with_file_name(filename);
         if sibling.is_file() {
             return sibling;
         }
+    }
+    if let Some(path) = prepared.filter(|path| path.is_file()) {
+        return path.to_owned();
     }
     PathBuf::from(filename)
 }
@@ -216,6 +242,13 @@ fn workflow_exists(state: &WorkflowState, id: &str) -> AppResult<()> {
 fn validate_draft(draft: &Composition) -> AppResult<()> {
     editing::validate_effects(&draft.effects)?;
     presentation::validate_voice_cues(draft, None)?;
+    if draft
+        .clips
+        .iter()
+        .any(|clip| !presentation::crop_is_valid(clip.crop))
+    {
+        return Err("画面取景须留在原画面内，宽高至少为 5%".into());
+    }
     if draft.workflow_id.is_empty()
         || draft.workflow_id.len() > 128
         || draft.clips.len() > 24
@@ -893,7 +926,13 @@ async fn render(
         let mut filters = Vec::new();
         for (index,clip) in clips.iter().enumerate() {
             filters.push(format!("[{index}:v]trim=start={:.3}:end={:.3},setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=0.1,trim=end_frame={},setsar=1,settb=AVTB[s{index}]", f64::from(clip.start_ms)/1000.0, f64::from(clip.end_ms)/1000.0, layout.duration_frames[index]));
-            filters.push(presentation::video_filter(index, width, height, job.draft.fit));
+            let crop = job
+                .draft
+                .clips
+                .get(index)
+                .map(|item| item.crop)
+                .unwrap_or_default();
+            filters.push(presentation::video_filter(index, width, height, job.draft.fit, crop));
         }
         filters.extend(editing::video_join(&job.draft, &layout));
         let captions = if let Some(id) = &job.draft.subtitle_version_id {
@@ -1073,6 +1112,34 @@ pub fn cancel_export(state: tauri::State<WorkflowState>, id: String) -> AppResul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tool_resolution_prefers_packaged_then_prepared_then_path() {
+        let directory = std::env::temp_dir().join(format!("frame-tools-{}", uid()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let executable = directory.join("studio");
+        let sibling = directory.join("ffmpeg");
+        let prepared = directory.join("prepared-ffmpeg");
+        assert_eq!(
+            resolve_binary("ffmpeg", Some(&executable), Some(&prepared)),
+            PathBuf::from("ffmpeg")
+        );
+        std::fs::write(&prepared, b"fixture").unwrap();
+        assert_eq!(
+            resolve_binary("ffmpeg", Some(&executable), Some(&prepared)),
+            prepared
+        );
+        std::fs::write(&sibling, b"fixture").unwrap();
+        assert_eq!(
+            resolve_binary("ffmpeg", Some(&executable), Some(&prepared)),
+            sibling
+        );
+        // Release builds pass no source-tree fallback.
+        assert_eq!(
+            resolve_binary("ffprobe", None, None),
+            PathBuf::from("ffprobe")
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn clip_captions_switch_at_transition_midpoint() {
         let draft: Composition = serde_json::from_value(json!({"workflowId":"w", "clips":[{"versionId":"a","trimStartMs":0,"trimEndMs":1000,"caption":"One"},{"versionId":"b","trimStartMs":0,"trimEndMs":1000,"caption":"Two"}], "aspect":"1:1", "resolution":720, "musicVersionId":null, "voiceVersionId":null, "musicVolume":35, "subtitleFormat":"none", "subtitleText":"", "effects":{"transition":"fade","transitionDurationMs":300,"musicFadeInMs":0,"musicFadeOutMs":0,"voiceFadeInMs":0,"voiceFadeOutMs":0}})).unwrap();

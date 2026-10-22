@@ -3,7 +3,7 @@
 ## 从镜头到 MP4
 
 1. 为镜头确认视频片段后，打开「时间线与导出」，把需要的版本添加到时间线。
-2. 用左右按钮调整顺序，填写每段视频的开始和结束时间。时间线保存所选版本 ID 和裁剪参数，旧版本不会被新生成结果自动替换。
+2. 拖动时间条调整入点和出点，也可直接填写开始和结束时间。单段不超过 60 秒，且不能超出素材时长。打开「画面裁剪」后，可在首帧上拖动取景框、缩放，或按 9:16、16:9、1:1 和导出画幅生成居中取景。取景以原画面的万分比保存；旧时间线没有该字段时视为完整画面。打开裁剪后可从入点播放，并在导出画幅里预览取景和片段字幕。导出先裁出取景区域，再按画面适配铺进成片。字幕烧录在成片上，不会被取景裁掉。预览只示意位置，不以像素对齐导出字幕。
 3. 选择 9:16、16:9 或 1:1 画幅，以及 720p 或 1080p 输出。选择保留完整画面、居中裁切铺满，或完整画面加模糊背景；统一为 30 fps、H.264 视频。旧时间线默认保留完整画面并补黑边。
 4. 可为每个片段填写字幕。也可导入不超过 100 KB 的 SRT 或 VTT 文件，导出时烧录进画面。
 5. 可导入不超过 20 MB 的 MP3、WAV、M4A、AAC、FLAC 或 OGG 音频，或使用 [AI 配音生成](voiceover-workflow.md)。配音选定后可使用 [自动字幕识别与校对](subtitle-workflow.md)，保存字幕版本并手动应用。试听后选作配音和循环背景音乐。音乐音量可调，输出为 AAC 音轨。
@@ -44,6 +44,8 @@
 
 ## FFmpeg 配置与打包
 
+调试版现在还会查找 `src-tauri/binaries/` 中与编译 target 对应的已准备二进制：优先级为应用程序旁的工具、已准备二进制、系统 PATH。发布版仍只查找随包工具和 PATH，不查找源代码目录。这样开发机已下载工具但没有修改全局 PATH 时，也能读取视频元数据和导出。
+
 桌面开发运行时优先使用应用程序旁的 `ffmpeg`、`ffprobe`，其次使用系统 PATH 中的安装。`npm run desktop:build` 在 Windows 生成 NSIS `.exe` 安装包，在 macOS 生成 `.dmg` 安装包。构建脚本从 `FRAME_STUDIO_FFMPEG_DIR` 指定的目录或 PATH 查找两个可执行文件，按 Rust target triple 放入忽略版本控制的 `src-tauri/binaries/`，再通过 Tauri `externalBin` 打包。脚本同时拷贝所选 FFmpeg 发布包中的 LICENSE 与 README；自定义发布包可通过 `FRAME_STUDIO_FFMPEG_LICENSE` 和 `FRAME_STUDIO_FFMPEG_README` 指定对应文件。每个目标系统与架构需要对应的 FFmpeg/FFprobe 二进制。所选 FFmpeg 构建须支持 `libx264`、`subtitles` 滤镜和 AAC 编码；macOS 构建还会拒绝依赖包外第三方动态库的二进制。
 
 `.github/workflows/macos-installers.yml` 在原生 Apple Silicon 与 Intel runner 上分别构建 DMG，使用固定版本且校验 SHA256 的 FFmpeg 发布包，并在上传前执行 `npm run test:macos -- <app>`，验证应用结构、隔离数据目录启动、应用内 FFmpeg/FFprobe 能力和动态库封装。两种 DMG 当前未配置 Apple Developer ID 签名或公证；面向普通用户发布前需配置签名与公证，并核对 FFmpeg 构建及其依赖许可。Windows 开发机所用 FFmpeg 也自报 GPL 授权。
@@ -55,5 +57,7 @@
 2026-10-16 增加三种画面适配的真实像素检查、分句配音截取与尾部静音检查，以及音频区间越界拦截。用户现有三镜头素材还通过本应用原生界面恢复分镜顺序、按停顿生成三句区间，导出 12 秒的 1280×720 横屏版和 720×1280 模糊背景竖屏版；完整解码、各镜头配音信号、原始文件哈希、重载持久化和成片播放均核验。没有新增云端生成任务，原片保留。人物风格、天气与源视频里已经缺失的构图仍属于素材质量问题，未将其记作已修复。71 项 Rust 测试、18 项浏览器测试、Windows 完整原生回归通过；此项不替代 macOS 运行验证。
 
 macOS 的 WKWebView 不提供 Windows WebView2 测试所用的 CDP 接口，因此 `test:macos` 聚焦原生应用包启动与 sidecar 完整性；页面交互由跨平台 Playwright 浏览器测试覆盖，真实 IPC 的完整媒体交互仍由 Windows 原生冒烟测试覆盖。
+
+`npm run test:agent` 现已加入 macOS 原生执行器验证：真实 Tauri 进程内使用本机协议服务，完成首帧、视频、Gemini 格式配音、中文字幕和 12 秒 720p MP4 导出；检查工具能力、H.264/AAC、时长、封面与完整解码。macOS 这项测试直接调用原生命令函数，不经过 WebView IPC，也不替代界面播放验收或真实模型质量验收。
 
 接口依据：[FFmpeg 滤镜文档](https://ffmpeg.org/ffmpeg-filters.html)、[Tauri 外部二进制打包](https://v2.tauri.app/develop/sidecar/)。

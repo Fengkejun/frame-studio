@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
+  <!-- A smaller inset keeps the mark legible in 16–48 px Windows shell icons. -->
+  <g transform="translate(24 24) scale(.90625)">
+    <rect width="512" height="512" rx="108" fill="#1b2119"/>
+    <path d="M126 117h260v278H126z" fill="none" stroke="#d6eea5" stroke-width="18"/>
+    <path d="M196 319V190h127M196 250h96" fill="none" stroke="#d6eea5" stroke-width="28"/>
+  </g>
+</svg>

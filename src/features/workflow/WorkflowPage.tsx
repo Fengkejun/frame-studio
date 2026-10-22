@@ -45,6 +45,7 @@ import { AssetImage } from './AssetImage'
 import { BackupPanel } from './BackupPanel'
 import { ProductionSettings } from './ProductionSettings'
 import './workflow.css'
+import { ContextMenu, type ContextAction } from '@/shared/ui/ContextMenu'
 
 const nodeTypes = { agent: FlowNode }
 type Controller = ReturnType<typeof useWorkflow>
@@ -78,6 +79,11 @@ function WorkflowEditor({
   >({})
   const [selected, setSelected] = useState<string[]>([])
   const [selectedEdges, setSelectedEdges] = useState<string[]>([])
+  const [contextMenu, setContextMenu] = useState<{
+    x: number
+    y: number
+    nodeId?: string
+  } | null>(null)
   const [tab, setTab] = useState<
     'shots' | 'runs' | 'images' | 'videos' | 'timeline'
   >(initialTab)
@@ -261,17 +267,17 @@ function WorkflowEditor({
     })
     setSelected([])
   }
-  function duplicate() {
-    if (!w || !focused || busy) return
+  function duplicate(source = focused) {
+    if (!w || !source || busy) return
     if (w.nodes.length >= 100) {
       c.setError('每个工作流最多 100 个节点')
       return
     }
     const node = {
-      ...focused,
+      ...source,
       id: crypto.randomUUID(),
-      label: `${focused.label} 副本`,
-      position: { x: focused.position.x + 40, y: focused.position.y + 260 },
+      label: `${source.label} 副本`,
+      position: { x: source.position.x + 40, y: source.position.y + 260 },
       output: null,
       stale: false,
     }
@@ -417,6 +423,65 @@ function WorkflowEditor({
         ),
     ),
   ).length
+  const contextNode = w.nodes.find((n) => n.id === contextMenu?.nodeId)
+  const contextActions: ContextAction[] = contextNode
+    ? [
+        {
+          label: '查看节点详情',
+          run: () => {
+            setSelected([contextNode.id])
+            setTab('shots')
+          },
+        },
+        {
+          label: '创建节点副本',
+          disabled: busy,
+          run: () => duplicate(contextNode),
+        },
+        {
+          label: '运行此节点…',
+          disabled: busy || !isDesktop,
+          run: () => setConfirmRun({ target: contextNode.id }),
+        },
+        {
+          label: '删除此节点',
+          disabled: busy || w.nodes.length <= 1,
+          danger: true,
+          run: () => removeNodes([contextNode.id]),
+        },
+      ]
+    : [
+        {
+          label: '适应全部节点',
+          run: () => {
+            void fitView({ padding: 0.2, duration: 250 })
+          },
+        },
+        {
+          label: '全选节点',
+          disabled: busy,
+          run: () => setSelected(w.nodes.map((n) => n.id)),
+        },
+        {
+          label: '撤销画布修改',
+          disabled: busy || !c.history.past.length,
+          run: () => c.undo(),
+        },
+        {
+          label: '重做画布修改',
+          disabled: busy || !c.history.future.length,
+          run: () => c.undo(true),
+        },
+        ...kinds.map((kind) => ({
+          label: `添加${catalog[kind].title}`,
+          disabled: busy,
+          run: () =>
+            add(
+              kind,
+              contextMenu ? screenToFlowPosition(contextMenu) : undefined,
+            ),
+        })),
+      ]
   return (
     <div
       className="workflow-page"
@@ -668,6 +733,18 @@ function WorkflowEditor({
               : `${w.nodes.length} 个节点 · ${w.edges.length} 条连接`}
           </div>
           <ReactFlow<CanvasNode>
+            onNodeContextMenu={(event, node) => {
+              event.preventDefault()
+              setContextMenu({
+                x: event.clientX,
+                y: event.clientY,
+                nodeId: node.id,
+              })
+            }}
+            onPaneContextMenu={(event) => {
+              event.preventDefault()
+              setContextMenu({ x: event.clientX, y: event.clientY })
+            }}
             key={w.id}
             nodes={canvasNodes}
             edges={w.edges.map((e) => ({
@@ -735,7 +812,7 @@ function WorkflowEditor({
             <button
               className="small-button"
               disabled={busy || !focused}
-              onClick={duplicate}
+              onClick={() => duplicate()}
             >
               复制节点
             </button>
@@ -1077,6 +1154,14 @@ function WorkflowEditor({
           </div>
         )}
       </section>
+      {contextMenu && (
+        <ContextMenu
+          {...contextMenu}
+          label={contextNode ? '节点操作' : '画布操作'}
+          actions={contextActions}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
       {confirmRun && (
         <div className="run-confirm-backdrop">
           <div

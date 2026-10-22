@@ -67,6 +67,8 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     media::batches::recover(&app.state::<WorkflowState>())?;
     media::cleanup::recover(&app.state::<WorkflowState>())?;
     agent::recover(&app.state::<WorkflowState>())?;
+    #[cfg(all(feature = "native-smoke", debug_assertions))]
+    agent::native_smoke::start(app.handle())?;
     Ok(())
 }
 fn idle(state: &WorkflowState) -> AppResult<()> {
@@ -167,48 +169,52 @@ pub fn save_provider(
     api_key: Option<String>,
     clear_key: bool,
 ) -> AppResult<Provider> {
-    idle(&state)?;
-    providers::validate_provider(&provider)?;
-    let previous = state
-        .store
-        .providers()?
-        .into_iter()
-        .find(|p| p.id == provider.id);
-    // A saved key must never silently move to a different endpoint.
-    if let Some(old) = &previous {
-        if old.has_key
-            && old.base_url.trim_end_matches('/') != provider.base_url.trim_end_matches('/')
-            && api_key.is_none()
-            && !clear_key
-        {
-            return Err("修改服务地址时请重新输入密钥，或勾选移除旧密钥".into());
+    agent::edit_provider(|| {
+        idle(&state)?;
+        providers::validate_provider(&provider)?;
+        let previous = state
+            .store
+            .providers()?
+            .into_iter()
+            .find(|p| p.id == provider.id);
+        // A saved key must never silently move to a different endpoint.
+        if let Some(old) = &previous {
+            if old.has_key
+                && old.base_url.trim_end_matches('/') != provider.base_url.trim_end_matches('/')
+                && api_key.is_none()
+                && !clear_key
+            {
+                return Err("修改服务地址时请重新输入密钥，或勾选移除旧密钥".into());
+            }
         }
-    }
-    provider.has_key = previous.is_some_and(|p| p.has_key);
-    if clear_key {
-        providers::delete_key(&provider)?;
-        provider.has_key = false;
-    }
-    if let Some(key) = api_key {
-        providers::save_key(&provider, &key)?;
-        provider.has_key = true;
-    }
-    state.store.save_provider(&provider)?;
-    Ok(provider)
+        provider.has_key = previous.is_some_and(|p| p.has_key);
+        if clear_key {
+            providers::delete_key(&provider)?;
+            provider.has_key = false;
+        }
+        if let Some(key) = api_key {
+            providers::save_key(&provider, &key)?;
+            provider.has_key = true;
+        }
+        state.store.save_provider(&provider)?;
+        Ok(provider)
+    })
 }
 #[tauri::command]
 pub fn remove_provider(state: tauri::State<WorkflowState>, id: String) -> AppResult<()> {
-    idle(&state)?;
-    let p = state.store.provider(&id)?;
-    if p.has_key {
-        providers::delete_key(&p)?;
-    }
-    state
-        .store
-        .db()?
-        .execute("DELETE FROM providers WHERE id=?1", [id])
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    agent::edit_provider(|| {
+        idle(&state)?;
+        let p = state.store.provider(&id)?;
+        if p.has_key {
+            providers::delete_key(&p)?;
+        }
+        state
+            .store
+            .db()?
+            .execute("DELETE FROM providers WHERE id=?1", [id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
 }
 #[tauri::command]
 pub async fn test_provider(

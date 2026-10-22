@@ -1,5 +1,56 @@
 use super::*;
-fn fixture() -> (Plan, Session) {
+pub(super) fn fixture_state() -> WorkflowState {
+    WorkflowState {
+        store: Store::open(std::path::Path::new(":memory:")).unwrap(),
+        active: Mutex::new(None),
+        media_active: Mutex::new(None),
+        video_active: Mutex::new(HashMap::new()),
+        export_active: Mutex::new(None),
+        speech_active: Mutex::new(None),
+        transcription_active: Mutex::new(None),
+        model_pull: Mutex::new(None),
+        comfy_download: Mutex::new(None),
+        directory: std::path::PathBuf::new(),
+    }
+}
+
+#[test]
+fn video_preflight_failure_clears_only_an_unsubmitted_job_id() {
+    let state = fixture_state();
+    let (_, mut session) = fixture();
+    let error = submit_video(&state, &mut session, "not-submitted", || {
+        Err("请先保存当前 Wulusai 服务的 API Key".into())
+    })
+    .unwrap_err();
+    assert!(error.contains("视频尚未提交"));
+    assert!(error.contains("API Key"));
+    assert!(session.video_job_id.is_none());
+    let saved: Session = read(&state, "agent-task:session").unwrap().unwrap();
+    assert!(saved.video_job_id.is_none());
+
+    // A persisted attempt must retain its identity even if submission fails.
+    let error = submit_video(&state, &mut session, "uncertain", || {
+        state
+            .store
+            .db()?
+            .execute(
+                "INSERT INTO video_jobs VALUES ('uncertain','workflow','{}',1)",
+                [],
+            )
+            .unwrap();
+        Err("提交结果未知".into())
+    })
+    .unwrap_err();
+    assert_eq!(error, "提交结果未知");
+    assert_eq!(session.video_job_id.as_deref(), Some("uncertain"));
+    let saved: Session = read(&state, "agent-task:session").unwrap().unwrap();
+    assert_eq!(saved.video_job_id.as_deref(), Some("uncertain"));
+
+    submit_video(&state, &mut session, "success", || Ok(())).unwrap();
+    assert_eq!(session.video_job_id.as_deref(), Some("success"));
+}
+
+pub(super) fn fixture() -> (Plan, Session) {
     let config:Config=serde_json::from_value(json!({"providerId":"p","video":{"region":"singapore","resolution":"480P","wulusai":{"baseUrl":"https://example.com","model":"grok-imagine-video-1.5-lite","mode":"text","ratio":null,"budgetReservationMicroUsd":500000}},"image":null,"budgetMicroUsd":1000000,"autoSearchSkills":false})).unwrap();
     let plan:Plan=serde_json::from_value(json!({"title":"短片","summary":"连续叙事","duration":12,"storyDuration":12,"shotCount":3,"production":{"style":"二维","characters":"同一小猫","scene":"屋顶","rules":"雨夜不变"},"steps":["write_story","write_storyboard","generate_video"],"skillIds":["anime-story"],"skillSearchQuery":"","generationMode":"text"})).unwrap();
     let s = Session {
@@ -11,6 +62,7 @@ fn fixture() -> (Plan, Session) {
             reference_version_id: None,
             parent_id: None,
             script_only: false,
+            mode: String::new(),
         },
         provider: Provider {
             id: "p".into(),
@@ -32,6 +84,8 @@ fn fixture() -> (Plan, Session) {
         output_path: None,
         created_at: now(),
         updated_at: now(),
+        history: history::Metadata::default(),
+        series: None,
     };
     (plan, s)
 }
@@ -165,3 +219,91 @@ fn video_recovery_does_not_read_or_replace_original_skills() {
     assert!(session.events.is_empty());
     assert!(load_instructions(&state, &mut session, false).is_err());
 }
+
+#[test]
+fn series_gate_advances_in_order_and_revise_drops_later_results() {
+    let mut state = series::State::fresh();
+    assert!(series::continue_target(&state, "continue").is_err());
+    state.focus = "series_script".into();
+    state.completed.push("series_script".into());
+    assert_eq!(
+        series::apply_continue(&mut state, "continue").unwrap(),
+        "episode_scripts"
+    );
+    state.completed.push("episode_scripts".into());
+    state.episode_count = 2;
+    state.focus = "video".into();
+    state.completed.extend([
+        "character_lock".into(),
+        "storyboard".into(),
+        "keyframes".into(),
+        "video".into(),
+    ]);
+    state.covers_ending = false;
+    assert_eq!(
+        series::apply_continue(&mut state, "next_segment").unwrap(),
+        "storyboard"
+    );
+    assert_eq!(state.episode_index, 0);
+    assert_eq!(state.segment, 2);
+    assert!(!state.completed.iter().any(|id| id == "video"));
+    state.focus = "video".into();
+    state.completed.push("video".into());
+    state.covers_ending = true;
+    assert!(series::continue_target(&state, "next_segment").is_err());
+    series::apply_continue(&mut state, "continue").unwrap();
+    assert_eq!(state.episode_index, 1);
+    series::prepare_revise(&mut state, "series_script", "把结局改成和解").unwrap();
+    assert!(state.completed.is_empty());
+    assert!(state.characters.is_empty());
+    assert_eq!(state.focus, "series_script");
+    assert!(series::prepare_revise(&mut state, "video", "重做视频").is_err());
+}
+
+#[test]
+fn character_sheet_budget_is_refused_before_submission() {
+    assert!(series::image_budget(3, 400_000, 2_000_000).is_ok());
+    assert!(series::image_budget(3, 400_000, 500_000)
+        .unwrap_err()
+        .contains("尚未提交图片"));
+    assert!(series::image_budget(0, 100_000, 1_000_000).is_err());
+    assert!(series::image_budget(7, 100_000, 10_000_000).is_err());
+}
+
+#[test]
+fn cast_is_taken_from_characters_present_in_episode_scripts() {
+    let bible = serde_json::json!({
+        "characters": [
+            {"name":"林夏","role":"主角","appearance":"黑发蓝眼，青色邮差制服"},
+            {"name":"阿白","role":"配角","appearance":"橘白短毛猫，颈间红绳"},
+            {"name":"路人","role":"配角","appearance":"灰衣店主"}
+        ]
+    });
+    let episodes = vec![
+        serde_json::json!({"index":1,"title":"雨夜","content":"林夏在屋顶遇见阿白。","characters":["林夏"]}),
+        serde_json::json!({"index":2,"title":"回信","content":"林夏独自离开。","characters":["林夏","阿白"]}),
+    ];
+    let cast = series::appearing_cast(&bible, &episodes).unwrap();
+    assert_eq!(cast.len(), 2);
+    assert_eq!(cast[0].name, "林夏");
+    assert_eq!(cast[0].role, "主角");
+    assert_eq!(cast[0].appears_in, vec![1, 2]);
+    assert_eq!(cast[1].name, "阿白");
+    assert_eq!(cast[1].appears_in, vec![1, 2]);
+    let unknown = vec![serde_json::json!({"index":1,"title":"意外","content":"新人登场","characters":["新人"]})];
+    assert!(series::appearing_cast(&bible, &unknown)
+        .unwrap_err()
+        .contains("尚未锁定三视图"));
+}
+
+#[test]
+fn old_session_without_series_fields_still_loads_as_short_film() {
+    let (_, session) = fixture();
+    let mut value = serde_json::to_value(&session).unwrap();
+    value.as_object_mut().unwrap().remove("series");
+    value["request"].as_object_mut().unwrap().remove("mode");
+    let loaded: Session = serde_json::from_value(value).unwrap();
+    assert!(loaded.series.is_none());
+    assert_eq!(loaded.request.mode, "");
+}
+

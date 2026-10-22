@@ -200,6 +200,7 @@ export async function testAgent(page, root, profile, fixture) {
   await page
     .getByLabel('告诉 Agent 你的创作需求')
     .fill('创作12秒雨夜邮差与小猫的治愈动漫，自动完成剧本、分镜和视频。')
+  await page.getByLabel('Agent 创作模式').selectOption('short')
   await page
     .getByRole('button', { name: '开始自动制作 ↑', exact: true })
     .click()
@@ -387,21 +388,14 @@ export async function testAgent(page, root, profile, fixture) {
     ]),
   )
   fixture.setUseImage(false)
-  // Insufficient total budget is rejected before any media POST.
+  // Insufficient local budget is rejected before planning or media submission.
+  const beforeLow = (await invoke('list_agent_sessions')).length
   const low = await invoke('start_agent', {
     request: { ...first.request, config: { ...config, budgetMicroUsd: 10000 } },
-  })
+  }).then(() => '', String)
+  expect(low).toContain('预算')
+  expect((await invoke('list_agent_sessions')).length).toBe(beforeLow)
   let stopped
-  await expect
-    .poll(
-      async () => {
-        stopped = await invoke('get_agent_session', { id: low.id })
-        return stopped.status
-      },
-      { timeout: 15000 },
-    )
-    .toBe('paused')
-  expect(stopped.message).toContain('预算')
   expect(fixture.relay.requests).toHaveLength(3)
   // Unknown submission is never resubmitted by recovery.
   fixture.relay.setMode('lost')

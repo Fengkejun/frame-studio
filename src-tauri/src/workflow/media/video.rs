@@ -12,6 +12,7 @@ use reqwest::{Client, Url};
 use serde_json::{json, Value};
 use std::{
     io::Cursor,
+    net::ToSocketAddrs,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -1141,6 +1142,104 @@ async fn execute(
         }
     }
 }
+fn ip_named_file_host(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("ai.wulusai.com")
+        && url.path().starts_with("/workflow/files/")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+}
+fn certificate_matches_ip(der: &[u8], ip: std::net::IpAddr) -> bool {
+    let der = rustls_pki_types::CertificateDer::from(der.to_vec());
+    webpki::EndEntityCert::try_from(&der)
+        .and_then(|cert| {
+            cert.verify_is_valid_for_subject_name(&rustls_pki_types::ServerName::from(ip))
+        })
+        .is_ok()
+}
+fn html_response(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("text/html"))
+}
+async fn pinned_file_get(
+    url: &Url,
+    ip: std::net::IpAddr,
+    ip_certificate: bool,
+) -> AppResult<Option<reqwest::Response>> {
+    let mut builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(180))
+        .resolve("ai.wulusai.com", std::net::SocketAddr::new(ip, 443));
+    if ip_certificate {
+        // Only used after normal hostname verification fails for this exact file
+        // host. The certificate chain is still required, and the caller checks
+        // that the certificate names this connected address.
+        builder = builder.danger_accept_invalid_hostnames(true).tls_info(true);
+    }
+    match builder
+        .build()
+        .map_err(|_| "无法初始化视频下载连接")?
+        .get(url.clone())
+        .send()
+        .await
+    {
+        Ok(response) => Ok(Some(response)),
+        Err(_) => Ok(None),
+    }
+}
+async fn open_ip_named_file(url: Url) -> AppResult<reqwest::Response> {
+    let host = url.host_str().unwrap_or("").to_owned();
+    let ips = tokio::task::spawn_blocking(move || -> AppResult<Vec<std::net::IpAddr>> {
+        let mut ips = Vec::new();
+        for address in (host.as_str(), 443)
+            .to_socket_addrs()
+            .map_err(|_| "视频文件域名解析失败")?
+        {
+            if !ips.contains(&address.ip()) {
+                ips.push(address.ip());
+            }
+        }
+        Ok(ips)
+    })
+    .await
+    .map_err(|_| "视频文件域名解析失败")??;
+    if ips.is_empty() {
+        return Err("视频文件域名没有可用地址；可继续查询原任务".into());
+    }
+    let mut saw_html = false;
+    for ip in ips {
+        for ip_certificate in [false, true] {
+            let Some(response) = pinned_file_get(&url, ip, ip_certificate).await? else {
+                continue;
+            };
+            if ip_certificate {
+                let peer = response
+                    .extensions()
+                    .get::<reqwest::tls::TlsInfo>()
+                    .and_then(|info| info.peer_certificate())
+                    .ok_or("视频文件证书不可用")?;
+                if !certificate_matches_ip(peer, ip) {
+                    continue;
+                }
+            }
+            if !response.status().is_success() || html_response(&response) {
+                saw_html |= html_response(&response);
+                continue;
+            }
+            return Ok(response);
+        }
+    }
+    Err(if saw_html {
+        "视频文件地址没有返回视频；可继续查询原任务".into()
+    } else {
+        "视频下载中断；可继续查询原任务".into()
+    })
+}
 fn valid_download_url(value: &str, request: &VideoRequest) -> AppResult<Url> {
     let url = Url::parse(value).map_err(|_| "视频下载地址无效")?;
     let trusted = if let Some(settings) = &request.wulusai {
@@ -1181,11 +1280,12 @@ async fn download(
             return Ok(entry);
         }
     }
-    let response = client
-        .get(valid_download_url(value, &job.request)?)
-        .send()
-        .await
-        .map_err(|_| "视频下载中断；可继续查询原任务")?;
+    let url = valid_download_url(value, &job.request)?;
+    let response = match client.get(url.clone()).send().await {
+        Ok(response) => response,
+        Err(_) if ip_named_file_host(&url) => open_ip_named_file(url).await?,
+        Err(_) => return Err("视频下载中断；可继续查询原任务".into()),
+    };
     if !response.status().is_success() {
         return Err(format!(
             "下载视频返回 HTTP {}；可继续查询原任务",
@@ -1284,6 +1384,31 @@ async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ip_named_file_host_is_limited_to_the_known_file_path() {
+        let allowed = Url::parse("https://ai.wulusai.com/workflow/files/clip.mp4").unwrap();
+        assert!(ip_named_file_host(&allowed));
+        assert!(!ip_named_file_host(
+            &Url::parse("https://api.wulusai.com/workflow/files/clip.mp4").unwrap()
+        ));
+        assert!(!ip_named_file_host(
+            &Url::parse("https://ai.wulusai.com.example/workflow/files/clip.mp4").unwrap()
+        ));
+        assert!(!ip_named_file_host(
+            &Url::parse("http://ai.wulusai.com/workflow/files/clip.mp4").unwrap()
+        ));
+        assert!(!ip_named_file_host(
+            &Url::parse("https://ai.wulusai.com/other/clip.mp4").unwrap()
+        ));
+        assert!(!ip_named_file_host(
+            &Url::parse("https://user:secret@ai.wulusai.com/workflow/files/clip.mp4").unwrap()
+        ));
+        assert!(!certificate_matches_ip(
+            b"not-a-certificate",
+            "203.0.113.8".parse().unwrap()
+        ));
+    }
+
     #[test]
     fn fixed_size_reference_keeps_the_full_portrait_instead_of_cropping() {
         let mut image = image::RgbImage::from_pixel(300, 600, image::Rgb([0, 200, 0]));

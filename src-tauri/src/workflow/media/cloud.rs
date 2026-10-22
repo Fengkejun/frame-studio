@@ -53,7 +53,7 @@ pub struct CloudImageJob {
     pub result_url: Option<String>,
 }
 
-pub(super) fn validate(request: &CloudImageRequest) -> AppResult<()> {
+pub(crate) fn validate(request: &CloudImageRequest) -> AppResult<()> {
     api_base(&request.base_url)?;
     if ![
         "gpt-image-2",

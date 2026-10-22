@@ -40,7 +40,7 @@ VideoStudio.tsx 与 media/video.rs 提供 Wan 2.7 图生视频的单镜头提交
 
 ## 成片合成阶段（已实现）
 
-TimelineStudio.tsx 与 media/composition.rs 提供版本化时间线、镜头裁剪与排序、SRT/VTT 字幕、配音与音乐混合、本地 FFmpeg 导出。SQLite 保存草稿、音频资产和导出记录；成片节点在视频节点之后汇集已完成且与当前时间线相符的 MP4。可选的 Tauri sidecar 打包脚本为 Windows 安装包准备 FFmpeg/FFprobe。详见 [成片时间线](timeline-workflow.md)。
+TimelineStudio.tsx 与 media/composition.rs 提供版本化时间线、镜头时长裁剪、画面取景与排序、SRT/VTT 字幕、配音与音乐混合、本地 FFmpeg 导出。SQLite 保存草稿、音频资产和导出记录；成片节点在视频节点之后汇集已完成且与当前时间线相符的 MP4。可选的 Tauri sidecar 打包脚本为 Windows 安装包准备 FFmpeg/FFprobe。详见 [成片时间线](timeline-workflow.md)。
 
 ## 配音自动字幕阶段（已实现）
 

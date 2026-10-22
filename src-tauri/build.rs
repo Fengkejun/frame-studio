@@ -1,11 +1,21 @@
 fn main() {
+    println!(
+        "cargo:rustc-env=FRAME_STUDIO_BUILD_TARGET={}",
+        std::env::var("TARGET").expect("Cargo target is set")
+    );
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "start_agent",
             "stop_agent",
             "resume_agent",
+            "decide_agent",
             "get_agent_session",
             "list_agent_sessions",
+            "update_agent_history",
+            "purge_agent_history",
+            "batch_agent_history",
+            "check_agent_readiness",
+            "show_edit_context_menu",
             "get_agent_config",
             "save_agent_config",
             "list_agent_skills",

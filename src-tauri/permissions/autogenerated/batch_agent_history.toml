@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-batch-agent-history"
+description = "Enables the batch_agent_history command without any pre-configured scope."
+commands.allow = ["batch_agent_history"]
+
+[[permission]]
+identifier = "deny-batch-agent-history"
+description = "Denies the batch_agent_history command without any pre-configured scope."
+commands.deny = ["batch_agent_history"]

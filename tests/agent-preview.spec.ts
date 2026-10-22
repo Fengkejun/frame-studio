@@ -10,7 +10,7 @@ test('Agent has a conversation entry and keeps real tool execution native-only',
   await page.getByRole('button', { name: /治愈动漫短片/ }).click()
   await expect(page.getByLabel('告诉 Agent 你的创作需求')).toHaveValue(/12秒/)
   await expect(
-    page.getByRole('button', { name: '开始自动制作 ↑', exact: true }),
+    page.getByRole('button', { name: '开始分集创作', exact: true }),
   ).toBeDisabled()
   await page.getByRole('button', { name: '模型设置', exact: true }).click()
   await expect(

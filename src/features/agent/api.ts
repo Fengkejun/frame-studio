@@ -40,6 +40,7 @@ export interface Session {
     referenceVersionId: string | null
     parentId: string | null
     scriptOnly: boolean
+    mode?: '' | 'short' | 'series'
   }
   provider: Provider
   status: string
@@ -54,6 +55,98 @@ export interface Session {
   outputPath: string | null
   createdAt: number
   updatedAt: number
+  series?: SeriesState | null
+  history?: {
+    title: string | null
+    pinned: boolean
+    archivedAt: number | null
+    deletedAt: number | null
+  }
+}
+export interface SeriesCharacter {
+  name: string
+  role: string
+  appearance: string
+  prompt: string
+  versionId: string | null
+  imageJobId: string | null
+  locked: boolean
+  appearsIn?: number[]
+}
+export interface SeriesState {
+  focus: string
+  completed: string[]
+  episodeIndex: number
+  episodeCount: number
+  segment: number
+  coversEnding: boolean
+  note: string
+  intent: string
+  series: {
+    title?: string
+    logline?: string
+    content?: string
+    episodes?: { index: number; title: string; outline: string }[]
+  } | null
+  episodes: {
+    index: number
+    title: string
+    content: string
+    characters?: string[]
+  }[]
+  characters: SeriesCharacter[]
+  storyboard: { shots?: { id: string; title: string; description: string; duration: number; camera: string; dialogue: string }[] } | null
+  keyframeVersionId: string | null
+  keyframeJobId?: string | null
+}
+export const stages = [
+  ['series_script', '整体剧本'],
+  ['episode_scripts', '分集剧本'],
+  ['character_lock', '角色三视图'],
+  ['storyboard', '当前集分镜'],
+  ['keyframes', '关键画面'],
+  ['video', '视频片段'],
+] as const
+export const stageLabel = (id: string) =>
+  stages.find(([key]) => key === id)?.[1] ?? id
+export const decide = (
+  id: string,
+  action: 'continue' | 'next_segment' | 'revise' | 'finish_lock' | 'resume_media',
+  stage?: string,
+  note?: string,
+): Promise<Session> =>
+  invoke('decide_agent', {
+    id,
+    action,
+    stage: stage ?? null,
+    note: note ?? null,
+  })
+export type HistoryView = 'active' | 'archived' | 'deleted'
+export type HistoryAction =
+  | 'rename'
+  | 'pin'
+  | 'unpin'
+  | 'archive'
+  | 'unarchive'
+  | 'trash'
+  | 'restore'
+  | 'purge'
+export const sessionTitle = (s: Session) =>
+  s.history?.title ?? s.plan?.title ?? s.request.goal
+export const historyView = (s: Session): HistoryView =>
+  s.history?.deletedAt
+    ? 'deleted'
+    : s.history?.archivedAt
+      ? 'archived'
+      : 'active'
+export const statusNames: Record<string, string> = {
+  running: '制作中',
+  stopping: '正在停止',
+  succeeded: '已完成',
+  paused: '需要处理',
+  awaiting: '等待确认',
+  stopped: '已停止',
+  interrupted: '已中断',
 }
 export interface Skill {
   id: string
@@ -82,6 +175,39 @@ export const start = (request: Session['request']): Promise<Session> =>
 export const stop = (id: string): Promise<void> => invoke('stop_agent', { id })
 export const resume = (id: string): Promise<Session> =>
   invoke('resume_agent', { id })
+export const updateHistory = (
+  id: string,
+  action: Exclude<HistoryAction, 'purge'>,
+  title?: string,
+): Promise<Session> =>
+  invoke('update_agent_history', { id, action, title: title ?? null })
+export const purgeHistory = (id: string): Promise<void> =>
+  invoke('purge_agent_history', { id, confirmed: true })
+export const batchHistory = (
+  ids: string[],
+  action: 'restore' | 'purge',
+): Promise<string[]> =>
+  invoke('batch_agent_history', { ids, action, confirmed: true })
+export interface Readiness {
+  ready: boolean
+  checks: {
+    label: string
+    status: 'ready' | 'warning' | 'error'
+    message: string
+  }[]
+}
+export const checkReadiness = (
+  config: Config,
+  scriptOnly: boolean,
+  referenceVersionId: string | null,
+  mode?: string,
+): Promise<Readiness> =>
+  invoke('check_agent_readiness', {
+    config,
+    scriptOnly,
+    referenceVersionId,
+    mode: mode ?? null,
+  })
 export const listSkills = (): Promise<Skill[]> =>
   isDesktop ? invoke('list_agent_skills') : Promise.resolve([])
 export const toggleSkill = (id: string, enabled: boolean): Promise<void> =>
@@ -99,6 +225,13 @@ export const toolNames: Record<string, string> = {
   plan: '制作计划',
   write_story: '创作剧本',
   write_storyboard: '编排分镜',
+  series_script: '整体剧本',
+  episode_scripts: '分集剧本',
+  character_lock: '角色三视图锁定',
+  storyboard: '当前集分镜',
+  keyframes: '关键画面',
+  video: '视频片段',
+  decision: '等待确认',
   generate_image: '生成首帧',
   generate_video: '生成视频',
   load_skills: '调用技能',

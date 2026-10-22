@@ -1,0 +1,57 @@
+.app-context-menu {
+  position: fixed;
+  left: 8px;
+  top: 8px;
+  z-index: 2000;
+  width: 210px;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 6px;
+  box-shadow: 0 10px 35px #0005;
+  color: var(--text);
+}
+.app-context-menu p {
+  margin: 4px 8px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.app-context-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 5px;
+  padding: 9px 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.app-context-menu button:hover,
+.app-context-menu button:focus-visible {
+  background: var(--surface-hover, #80808020);
+  outline: 1px solid var(--accent);
+}
+.app-context-menu button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.app-context-menu button.danger {
+  color: var(--danger);
+}
+.app-menu-error {
+  position: fixed;
+  bottom: 44px;
+  right: 20px;
+  max-width: 400px;
+  z-index: 2100;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+  color: var(--danger);
+}

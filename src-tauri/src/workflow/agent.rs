@@ -1,4 +1,9 @@
 //! Persistent, model-planned creation runs over the existing text/media tools.
+pub mod history;
+#[cfg(all(feature = "native-smoke", debug_assertions))]
+pub(crate) mod native_smoke;
+pub mod preflight;
+pub mod series;
 pub mod skills;
 #[cfg(test)]
 mod tests;
@@ -9,6 +14,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 static ACTIVE: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
+pub(super) fn edit_provider<T>(edit: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+    let active = ACTIVE.lock().map_err(|_| "Agent 任务锁不可用")?;
+    if active.is_some() {
+        return Err("Agent 正在使用模型连接，请先停止或等待制作完成后再修改或删除连接".into());
+    }
+    edit()
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VideoSettings {
@@ -42,6 +54,9 @@ pub struct Request {
     pub reference_version_id: Option<String>,
     pub parent_id: Option<String>,
     pub script_only: bool,
+    /// Empty or "short" keeps the existing one-pass short film. "series" pauses after each production step.
+    #[serde(default)]
+    pub mode: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -84,6 +99,10 @@ pub struct Session {
     pub output_path: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default)]
+    pub history: history::Metadata,
+    #[serde(default)]
+    pub series: Option<series::State>,
 }
 fn put<T: Serialize>(state: &WorkflowState, id: &str, value: &T) -> AppResult<()> {
     state.store.db()?.execute("INSERT INTO media_settings(id,json) VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET json=excluded.json",params![id,serde_json::to_string(value).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
@@ -160,19 +179,35 @@ pub fn list_agent_sessions(state: tauri::State<WorkflowState>) -> AppResult<Vec<
     sessions(&state)
 }
 fn sessions(state: &WorkflowState) -> AppResult<Vec<Session>> {
-    let db = state.store.db()?;
-    let mut q=db.prepare("SELECT json FROM media_settings WHERE id LIKE 'agent-task:%' ORDER BY json_extract(json,'$.createdAt') DESC LIMIT 100").map_err(|e|e.to_string())?;
-    let rows = q
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(|e| e.to_string())?;
-    rows.map(|r| {
-        serde_json::from_str(&r.map_err(|e| e.to_string())?).map_err(|_| "Agent 会话损坏".into())
-    })
-    .collect()
+    // One consistent snapshot avoids N+1 reads and a deleted record being
+    // mistaken for active if its metadata disappears between separate reads.
+    let rows = {
+        let db = state.store.db()?;
+        let mut q=db.prepare("SELECT task.json, history.json FROM media_settings AS task LEFT JOIN media_settings AS history ON history.id = 'agent-history:' || substr(task.id, 12) WHERE task.id LIKE 'agent-task:%' ORDER BY json_extract(task.json,'$.createdAt') DESC, task.id DESC").map_err(|e|e.to_string())?;
+        let rows = q
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+    rows.into_iter()
+        .map(|(raw, metadata)| {
+            let mut session: Session = serde_json::from_str(&raw).map_err(|_| "Agent 会话损坏")?;
+            session.history = metadata
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .map_err(|_| "创作历史格式无效")?
+                .unwrap_or_default();
+            Ok(session)
+        })
+        .collect()
 }
 #[tauri::command]
 pub fn get_agent_session(state: tauri::State<WorkflowState>, id: String) -> AppResult<Session> {
-    read(&state, &format!("agent-task:{id}"))?.ok_or("创作会话不存在".into())
+    let session = read(&state, &format!("agent-task:{id}"))?.ok_or("创作会话不存在")?;
+    history::attach(&state, session)
 }
 pub fn recover(state: &WorkflowState) -> AppResult<()> {
     skills::init(state)?;
@@ -200,18 +235,40 @@ pub fn start_agent(
     if request.goal.is_empty() || request.goal.chars().count() > 5000 {
         return Err("请输入 1–5000 字的创作目标".into());
     }
+    if !matches!(request.mode.as_str(), "" | "short" | "series") {
+        return Err("创作模式无效".into());
+    }
+    if request.mode == "series" && request.script_only {
+        return Err("分集创作会在每一步完成后停下确认，不能同时选择仅写短片剧本".into());
+    }
     validate_config(&request.config)?;
     let provider = state.store.provider(&request.config.provider_id)?;
     providers::validate_provider(&provider)?;
     if let Some(id) = &request.reference_version_id {
         media::asset(&state, id)?;
     }
-    if let Some(id) = &request.parent_id {
-        get_agent_session(state.clone(), id.clone())?;
-    }
     let mut active = ACTIVE.lock().map_err(|_| "Agent 任务锁不可用")?;
     if active.is_some() {
         return Err("已有 Agent 正在制作，可先停止或等待完成".into());
+    }
+    if let Some(id) = &request.parent_id {
+        history::ensure_open(&get_agent_session(state.clone(), id.clone())?)?;
+    }
+    let series_mode = request.mode == "series";
+    if series_mode {
+        series::check_start(
+            &state,
+            &request.config,
+            request.reference_version_id.as_deref(),
+        )?;
+    } else {
+        preflight::check(
+            &state,
+            &request.config,
+            request.script_only,
+            request.reference_version_id.as_deref(),
+        )
+        .ensure_ready()?;
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let mut s = Session {
@@ -221,7 +278,11 @@ pub fn start_agent(
         request,
         provider,
         status: "running".into(),
-        message: "正在理解需求并规划工具".into(),
+        message: if series_mode {
+            "正在根据需求撰写整部剧本".into()
+        } else {
+            "正在理解需求并规划工具".into()
+        },
         plan: None,
         events: vec![],
         cursor: 0,
@@ -231,11 +292,36 @@ pub fn start_agent(
         output_path: None,
         created_at: now(),
         updated_at: now(),
+        history: history::Metadata::default(),
+        series: if series_mode {
+            Some(series::State::fresh())
+        } else {
+            None
+        },
     };
+    if series_mode {
+        let plan = series::draft_plan(&s.request.goal);
+        let mut workflow = make_workflow(&s, &plan);
+        workflow.nodes[0].output = Some(artifact(
+            NodeKind::Brief,
+            json!({"text": s.request.goal}),
+        ));
+        state.store.save_workflow(&workflow)?;
+        media::budget::set_media_budget(
+            state.clone(),
+            workflow.id.clone(),
+            Some(s.request.config.budget_micro_usd),
+        )?;
+        s.plan = Some(plan);
+    }
     put(&state, "agent-config", &s.request.config)?;
     save(&state, &mut s)?;
     *active = Some((s.id.clone(), cancel.clone()));
-    launch(app, s.clone(), cancel, false);
+    if series_mode {
+        series::launch(app, s.clone(), cancel);
+    } else {
+        launch(app, s.clone(), cancel, false);
+    }
     Ok(s)
 }
 fn launch(app: tauri::AppHandle, mut s: Session, cancel: Arc<AtomicBool>, resume: bool) {
@@ -282,13 +368,14 @@ pub fn resume_agent(
     state: tauri::State<WorkflowState>,
     id: String,
 ) -> AppResult<Session> {
+    let mut active = ACTIVE.lock().map_err(|_| "Agent 任务锁不可用")?;
     let mut s = get_agent_session(state.clone(), id)?;
+    history::ensure_open(&s)?;
     if !matches!(s.status.as_str(), "paused" | "stopped" | "interrupted")
         || s.video_job_id.is_none()
     {
         return Err("尚无可查询的视频任务。请先核实服务记录，再发送新需求继续创作。".into());
     }
-    let mut active = ACTIVE.lock().map_err(|_| "Agent 任务锁不可用")?;
     if active.is_some() {
         return Err("已有 Agent 正在制作".into());
     }
@@ -811,9 +898,10 @@ async fn execute(app: &tauri::AppHandle, s: &mut Session, resume: bool) -> AppRe
                         duration: p.duration,
                     };
                     let id = uid();
-                    s.video_job_id = Some(id.clone());
-                    save(&state, s)?;
-                    video::start_with_id(app.clone(), state.clone(), request, id)?;
+                    submit_video(&state, s, &id, || {
+                        video::start_with_id(app.clone(), state.clone(), request, id.clone())
+                            .map(|_| ())
+                    })?;
                 }
                 let id = s.video_job_id.clone().unwrap();
                 let job: video::VideoJob = job_json(&state, "video_jobs", &id)?;
@@ -905,6 +993,39 @@ async fn execute(app: &tauri::AppHandle, s: &mut Session, resume: bool) -> AppRe
     )?;
     Ok(())
 }
+fn submit_video(
+    state: &WorkflowState,
+    session: &mut Session,
+    id: &str,
+    submit: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    // Journal the ID before starting the worker, so a crash cannot lose a
+    // possibly billable submission. start_with_id launches only after the job
+    // row commits; a synchronous failure without that row is pre-submission.
+    session.video_job_id = Some(id.into());
+    save(state, session)?;
+    if let Err(error) = submit() {
+        let exists: bool = state
+            .store
+            .db()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM video_jobs WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| format!("{error}；无法核实本地视频记录，保留任务号，请勿重复提交"))?;
+        if !exists {
+            session.video_job_id = None;
+            save(state, session)?;
+            return Err(format!(
+                "视频尚未提交：{error}。请检查视频模型配置后再继续创作；已完成的剧本和分镜保留。"
+            ));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn job_json<T: serde::de::DeserializeOwned>(
     state: &WorkflowState,
     table: &str,

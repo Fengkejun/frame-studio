@@ -4,6 +4,8 @@ import { errorMessage } from './api'
 import * as api from './mediaApi'
 import { AssetImage } from './AssetImage'
 import { AudioPreview } from './AudioPreview'
+import { ClipCropEditor, ClipTrimBar } from './ClipFraming'
+import { cropError, isFullCrop } from './clipCrop'
 import { ExportPreview } from './ExportPreview'
 import { AudioAlignment } from './AudioAlignment'
 import { TimelineEffectsPanel } from './TimelineEffectsPanel'
@@ -65,6 +67,7 @@ export function TimelineStudio({
   const [busy, setBusy] = useState(false)
   const [preview, setPreview] = useState<string | null>(null)
   const [exportPreview, setExportPreview] = useState<api.ExportJob | null>(null)
+  const [cropOpen, setCropOpen] = useState<string | null>(null)
   const ranks = useMemo(
     () => storyboardRanks(workflow, media.videoAssets),
     [workflow, media.videoAssets],
@@ -253,6 +256,7 @@ export function TimelineStudio({
       (duration !== undefined && clip.trimEndMs > duration + 50)
     )
   })
+  const invalidCrop = draft.clips.some((clip) => cropError(clip.crop))
   function patchClip(index: number, patch: Partial<api.TimelineClip>) {
     setDraft((value) => ({
       ...value,
@@ -317,7 +321,7 @@ export function TimelineStudio({
           <p className="eyebrow">FRAME LAB / 时间线</p>
           <h2>成片合成</h2>
           <p className="field-hint">
-            排列镜头、裁剪长度、加入字幕与声音，导出 MP4。
+            排列镜头、拖动裁剪时长、框选画面取景，再加入配音与字幕，导出 MP4。
           </p>
         </div>
         <strong>{(totalMs / 1000).toFixed(1)} 秒</strong>
@@ -430,6 +434,9 @@ export function TimelineStudio({
       </section>
       <section className="timeline-section">
         <h3>镜头顺序与裁剪</h3>
+        <p className="field-hint">
+          拖动时间条裁时长，或打开画面裁剪框选取景。配音和字幕仍在下方生成，导出时一起烧进成片。
+        </p>
         {orderChanged && (
           <p className="workflow-error">
             当前镜头顺序与分镜不同，请确认是有意调整。
@@ -475,6 +482,16 @@ export function TimelineStudio({
                     {!current && <small>选择或首帧已变化，请更换片段。</small>}
                   </div>
                 </div>
+                {asset?.metadata && (
+                  <ClipTrimBar
+                    durationMs={asset.metadata.durationMs}
+                    startMs={clip.trimStartMs}
+                    endMs={clip.trimEndMs}
+                    onChange={(trimStartMs, trimEndMs) =>
+                      patchClip(index, { trimStartMs, trimEndMs })
+                    }
+                  />
+                )}
                 <div className="timeline-fields">
                   <label className="field-label">
                     开始 / 秒
@@ -548,6 +565,18 @@ export function TimelineStudio({
                     右移
                   </button>
                   <button
+                    className="small-button"
+                    aria-expanded={cropOpen === clip.versionId}
+                    onClick={() =>
+                      setCropOpen((open) =>
+                        open === clip.versionId ? null : clip.versionId,
+                      )
+                    }
+                  >
+                    {cropOpen === clip.versionId ? '收起画面裁剪' : '画面裁剪'}
+                  </button>
+                  {!isFullCrop(clip.crop) && <small>已取景</small>}
+                  <button
                     className="text-button"
                     onClick={() =>
                       setDraft((value) => ({
@@ -562,6 +591,21 @@ export function TimelineStudio({
                     移除
                   </button>
                 </div>
+                {cropOpen === clip.versionId && (
+                  <ClipCropEditor
+                    imageVersionId={asset?.firstFrameVersionId}
+                    videoVersionId={clip.versionId}
+                    sourceWidth={asset?.metadata?.width ?? 0}
+                    sourceHeight={asset?.metadata?.height ?? 0}
+                    exportAspect={draft.aspect}
+                    fit={draft.fit ?? 'contain'}
+                    caption={clip.caption}
+                    trimStartMs={clip.trimStartMs}
+                    trimEndMs={clip.trimEndMs}
+                    crop={clip.crop}
+                    onChange={(crop) => patchClip(index, { crop })}
+                  />
+                )}
               </article>
             )
           })}
@@ -604,7 +648,7 @@ export function TimelineStudio({
               <option value="blur">保留完整画面 + 模糊背景</option>
             </select>
             <small>
-              横屏素材建议优先横屏导出。裁切可能切掉人物或道具；模糊背景只填补空白，不补画面内容。
+              片段里的画面裁剪会先生效，这里再把取景后的画面铺进成片。居中裁切可能切掉人物或道具；模糊背景只填补空白，不补画面内容。
             </small>
           </label>
           <label className="field-label">
@@ -995,6 +1039,7 @@ export function TimelineStudio({
             layout.invalid ||
             !!fadeError ||
             invalidClip ||
+            invalidCrop ||
             !!cueError
           }
           onClick={() => void exportVideo()}
@@ -1012,6 +1057,11 @@ export function TimelineStudio({
         {invalidClip && (
           <p className="workflow-error" role="alert">
             裁剪须在素材时长内，结束晚于开始，单段长度不超过 60 秒。
+          </p>
+        )}
+        {invalidCrop && (
+          <p className="workflow-error" role="alert">
+            画面取景须留在原画面内，宽高至少为原画面的 5%。
           </p>
         )}
         {saving && <p className="field-hint">正在保存时间线…</p>}

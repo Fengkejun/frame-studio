@@ -589,6 +589,16 @@ fn write_archive(
     result
 }
 
+fn validate_entry_mode(mode: Option<u32>) -> AppResult<()> {
+    if let Some(mode) = mode {
+        let kind = mode & 0o170000;
+        if (kind != 0 && kind != 0o100000) || mode & 0o7000 != 0 {
+            return Err("项目包不允许符号链接、特殊文件或特殊权限".into());
+        }
+    }
+    Ok(())
+}
+
 fn read_manifest(zip: &mut ZipArchive<File>) -> AppResult<Manifest> {
     if zip.len() > MAX_FILES + 1 {
         return Err("项目包文件过多".into());
@@ -596,6 +606,7 @@ fn read_manifest(zip: &mut ZipArchive<File>) -> AppResult<Manifest> {
     let entry = zip
         .by_name("manifest.json")
         .map_err(|_| "项目包缺少 manifest.json")?;
+    validate_entry_mode(entry.unix_mode())?;
     if entry.size() > MAX_MANIFEST {
         return Err("项目元数据过大".into());
     }
@@ -669,8 +680,10 @@ fn restore_archive(store: &Store, directory: &Path, source: &Path) -> AppResult<
     let mut archive_names = HashSet::new();
     for index in 0..zip.len() {
         let entry = zip.by_index(index).map_err(|e| e.to_string())?;
-        if !archive_names.insert(entry.name().to_owned())
-            || (entry.name() != "manifest.json" && !expected.contains(entry.name()))
+        validate_entry_mode(entry.unix_mode())?;
+        let name = entry.name().map_err(|_| "项目包文件名编码无效")?;
+        if !archive_names.insert(name.clone().into_owned())
+            || (name != "manifest.json" && !expected.contains(name.as_ref()))
         {
             return Err("项目包包含重复或未知文件".into());
         }
@@ -1055,6 +1068,18 @@ mod tests {
     use super::*;
     use crate::workflow::types::{NodeConfig, Position, Viewport, WorkflowNode};
 
+    #[test]
+    fn archive_rejects_special_types_and_privileged_permissions() {
+        for mode in [None, Some(0), Some(0o644), Some(0o100644)] {
+            assert!(validate_entry_mode(mode).is_ok());
+        }
+        for mode in [
+            0o120777, 0o040755, 0o020600, 0o010600, 0o104755, 0o102755, 0o101644,
+        ] {
+            assert!(validate_entry_mode(Some(mode)).is_err(), "{mode:o}");
+        }
+    }
+
     pub(super) fn fixture() -> (PathBuf, Store, Workflow) {
         let directory = std::env::temp_dir().join(format!("frame-studio-package-{}", uid()));
         fs::create_dir_all(directory.join("assets")).unwrap();
@@ -1168,6 +1193,7 @@ mod tests {
                 trim_start_ms: 0,
                 trim_end_ms: 5000,
                 caption: "字幕".into(),
+                crop: Default::default(),
             }],
             aspect: "16:9".into(),
             resolution: 720,

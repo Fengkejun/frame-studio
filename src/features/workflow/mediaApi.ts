@@ -268,11 +268,18 @@ export interface SelectedVideo {
   context: ShotContext
   versionId: string
 }
+export interface FrameCrop {
+  x: number
+  y: number
+  w: number
+  h: number
+}
 export interface TimelineClip {
   versionId: string
   trimStartMs: number
   trimEndMs: number
   caption: string
+  crop?: FrameCrop
 }
 export interface VoiceCue {
   clipVersionId: string
