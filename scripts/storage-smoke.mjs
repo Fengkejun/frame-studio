@@ -155,8 +155,10 @@ export async function testStorage(page, root, profile) {
     ).toBe(false)
     await invoke(page, 'restore_trash', { id: journal.id })
     expect(
-      await readFile(path.join(profile, 'assets', asset.fileName)),
-    ).toEqual(originalBytes)
+      (await readFile(path.join(profile, 'assets', asset.fileName))).equals(
+        originalBytes,
+      ),
+    ).toBe(true)
   }
   expect(await invoke(page, 'list_first_frames', args)).toEqual(frames)
   expect(await invoke(page, 'list_selected_videos', args)).toEqual(clips)

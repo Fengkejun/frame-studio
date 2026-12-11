@@ -1,4 +1,5 @@
 pub mod agent;
+mod contracts;
 pub mod media;
 pub mod package;
 mod providers;

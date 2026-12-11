@@ -9,9 +9,7 @@ export default defineConfig({
   reporter: 'list',
   use: {
     browserName: 'chromium',
-    channel:
-      process.env.PLAYWRIGHT_BROWSER_CHANNEL ??
-      (process.platform === 'win32' ? 'msedge' : undefined),
+    channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined,
     baseURL: 'http://127.0.0.1:15321',
     viewport: { width: 1360, height: 900 },
     trace: 'retain-on-failure',

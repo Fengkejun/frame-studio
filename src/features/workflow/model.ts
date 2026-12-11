@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import productionContract from '@/shared/production-contract.json'
 
 export const kinds = [
   'brief',
@@ -38,7 +39,7 @@ export const shotSchema = z.object({
   id: required,
   title: required,
   description: required,
-  duration: z.number().positive().max(600),
+  duration: z.number().positive().max(productionContract.maxDurationSeconds),
   characters: z.array(text),
   dialogue: text,
   camera: required,
@@ -49,7 +50,7 @@ export const storyboardSchema = z.object({
   shots: z
     .array(shotSchema)
     .min(1)
-    .max(24)
+    .max(productionContract.maxShots)
     .refine(
       (shots) => new Set(shots.map((s) => s.id)).size === shots.length,
       '镜头 ID 不能重复',
@@ -73,7 +74,7 @@ export const outputSchemas = {
         }),
       )
       .min(1)
-      .max(24)
+      .max(productionContract.maxShots)
       .refine(
         (frames) => new Set(frames.map((f) => f.shotId)).size === frames.length,
         '镜头 ID 不能重复',
@@ -89,7 +90,11 @@ export const outputSchemas = {
             assetId: required,
             versionId: required,
             firstFrameVersionId: text,
-            sequenceShotIds: z.array(required).min(1).max(24).optional(),
+            sequenceShotIds: z
+              .array(required)
+              .min(1)
+              .max(productionContract.maxShots)
+              .optional(),
             duration: z.number().min(0.1).max(3600),
             resolution: z
               .string()
@@ -108,7 +113,7 @@ export const outputSchemas = {
           ),
       )
       .min(1)
-      .max(24)
+      .max(productionContract.maxShots)
       .refine(
         (clips) =>
           new Set(clips.map((clip) => clip.shotId)).size === clips.length,
@@ -121,7 +126,7 @@ export const outputSchemas = {
     durationMs: z.number().int().positive(),
     aspect: z.enum(['9:16', '16:9', '1:1']),
     resolution: z.union([z.literal(720), z.literal(1080)]),
-    clipVersionIds: z.array(required).min(1).max(24),
+    clipVersionIds: z.array(required).min(1).max(productionContract.maxShots),
   }),
 }
 export type Shot = z.infer<typeof shotSchema>
@@ -152,8 +157,12 @@ const nodeSchema = z
       providerId: z.string().max(128),
       instructions: z.string().max(12_000),
       temperature: z.number().min(0).max(2),
-      shotCount: z.number().int().min(1).max(24),
-      duration: z.number().int().min(1).max(600),
+      shotCount: z.number().int().min(1).max(productionContract.maxShots),
+      duration: z
+        .number()
+        .int()
+        .min(1)
+        .max(productionContract.maxDurationSeconds),
     }),
     output: artifactSchema.nullable(),
     stale: z.boolean(),

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isDesktop } from '@/shared/lib/desktop'
 import type { Provider, Workflow } from '../workflow/model'
+import type { ProductionOutput } from '../workflow/productionContract'
 import type { VideoRequest, WulusaiVideoSettings } from '../workflow/mediaApi'
 export interface Config {
   providerId: string
@@ -30,6 +31,7 @@ export interface Plan {
   skillIds: string[]
   skillSearchQuery: string
   generationMode: 'text' | 'frame'
+  outputType?: ProductionOutput | null
 }
 export interface Session {
   id: string

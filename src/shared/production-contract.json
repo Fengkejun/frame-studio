@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "maxShots": 24,
+  "maxDurationSeconds": 600,
+  "durationToleranceSeconds": 0.001,
+  "roundingToleranceSeconds": 0.5,
+  "outputTypes": ["native-video", "image-narrative", "script-only"]
+}

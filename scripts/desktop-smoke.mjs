@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, expect } from '@playwright/test'
 import { testMedia } from './media-smoke.mjs'
+import { captureNativeDiagnostics } from './native-smoke-diagnostics.mjs'
 import { prepareMediaFixtures } from './prepare-media-fixtures.mjs'
 import { createCloudFixture, testCloudMedia } from './cloud-media-smoke.mjs'
 import { testLiveCloud } from './live-cloud-smoke.mjs'
@@ -276,38 +277,7 @@ try {
   )
 } catch (error) {
   const failedPage = browser?.contexts()[0]?.pages()[0]
-  if (failedPage)
-    await writeFile(
-      path.join(root, 'artifacts/desktop-smoke-failure.json'),
-      JSON.stringify(
-        await failedPage.evaluate(() => ({
-          viewport: globalThis.document
-            .querySelector('.react-flow__viewport')
-            ?.getAttribute('style'),
-          nodes: [
-            ...globalThis.document.querySelectorAll('.react-flow__node'),
-          ].map((n) => ({
-            id: n.getAttribute('data-id'),
-            style: n.getAttribute('style'),
-            rect: n.getBoundingClientRect().toJSON(),
-            visibility: globalThis.getComputedStyle(n).visibility,
-          })),
-          canvas: globalThis.document
-            .querySelector('.canvas-area')
-            ?.getBoundingClientRect()
-            .toJSON(),
-        })),
-        null,
-        2,
-      ),
-    ).catch(() => {})
-  await browser
-    ?.contexts()[0]
-    ?.pages()[0]
-    ?.screenshot({
-      path: path.join(root, 'artifacts/desktop-smoke-failure.png'),
-    })
-    .catch(() => {})
+  await captureNativeDiagnostics(failedPage, artifacts)
   console.error(
     `Native app exit=${app.exitCode}; stderr=${stderr || '(empty)'}`,
   )

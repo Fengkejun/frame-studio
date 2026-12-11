@@ -80,6 +80,21 @@ pub(crate) fn validate(
         .filter(|a| a.id == context.artifact_id)
         .ok_or("分镜版本已变化")?;
     let shots = artifact.value["shots"].as_array().ok_or("分镜列表无效")?;
+    let seconds: f64 = shots.iter().filter_map(|s| s["duration"].as_f64()).sum();
+    if !seconds.is_finite()
+        || (seconds - f64::from(duration)).abs()
+            > crate::workflow::contracts::LIMITS.duration_tolerance_seconds
+    {
+        return Err("整段视频时长须等于分镜总时长；请先调整分镜或选择支持该时长的服务".into());
+    }
+    // Revalidate persisted input immediately before using the plan. Old projects
+    // may have an arbitrary node-config shot count; their ordered artifact stays
+    // authoritative, while Agent plans enforce their declared count separately.
+    crate::workflow::contracts::validate_storyboard(
+        &artifact.value,
+        u32::try_from(shots.len()).map_err(|_| "分镜数量无效")?,
+        f64::from(duration),
+    )?;
     let ids: Vec<_> = shots.iter().filter_map(|s| s["id"].as_str()).collect();
     if ids.is_empty()
         || ids.len() > 24
@@ -87,10 +102,6 @@ pub(crate) fn validate(
         || ids[0] != context.shot_id
     {
         return Err("整段任务必须按顺序覆盖当前分镜，且绑定第一个镜头".into());
-    }
-    let seconds: f64 = shots.iter().filter_map(|s| s["duration"].as_f64()).sum();
-    if !seconds.is_finite() || (seconds - f64::from(duration)).abs() > 0.001 {
-        return Err("整段视频时长须等于分镜总时长；请先调整分镜或选择支持该时长的服务".into());
     }
     Ok(())
 }

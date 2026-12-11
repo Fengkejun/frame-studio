@@ -1,3 +1,4 @@
+use super::contracts::LIMITS;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -180,8 +181,8 @@ pub fn validate_graph(w: &Workflow, executable: bool) -> AppResult<Vec<String>> 
             || n.config.text.len() > 32_000
             || n.config.instructions.len() > 12_000
             || !(0.0..=2.0).contains(&n.config.temperature)
-            || !(1..=24).contains(&n.config.shot_count)
-            || !(1..=600).contains(&n.config.duration)
+            || !(1..=LIMITS.max_shots).contains(&n.config.shot_count)
+            || !(1..=LIMITS.max_duration_seconds).contains(&n.config.duration)
             || !n.position.x.is_finite()
             || !n.position.y.is_finite()
         {
@@ -261,7 +262,7 @@ pub fn validate_output(kind: &NodeKind, value: &Value) -> AppResult<()> {
         NodeKind::Storyboard => value["shots"].as_array().is_some_and(|shots| {
             let mut ids = HashSet::new();
             !shots.is_empty()
-                && shots.len() <= 24
+                && shots.len() <= LIMITS.max_shots as usize
                 && shots.iter().all(|s| {
                     [
                         "id",
@@ -275,7 +276,7 @@ pub fn validate_output(kind: &NodeKind, value: &Value) -> AppResult<()> {
                     .all(|key| required_text(s, key))
                         && s["duration"]
                             .as_f64()
-                            .is_some_and(|d| d > 0.0 && d <= 600.0)
+                            .is_some_and(|d| d > 0.0 && d <= f64::from(LIMITS.max_duration_seconds))
                         && s["dialogue"].is_string()
                         && s["characters"]
                             .as_array()

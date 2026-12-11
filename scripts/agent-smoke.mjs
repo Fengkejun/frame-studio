@@ -40,6 +40,7 @@ export async function createAgentFixture(root) {
   const cloud = await createCloudFixture(root)
   const requests = []
   let useImage = false
+  let contractFault = null
   const server = createServer(async (req, res) => {
     if (req.url !== '/v1/chat/completions') {
       res.writeHead(404).end()
@@ -107,6 +108,15 @@ export async function createAgentFixture(root) {
           '雨夜，小星抱着发光的信走近屋顶的小猫。她蹲下递信，信化成星光小伞，小猫安心地蹭她的手。',
         characters: ['小星：白发蓝眼，蓝雨衣', '同一只橘白短毛猫'],
       }
+    if (contractFault === 'partial-video' && result.storyDuration)
+      result.storyDuration = 30
+    if (contractFault === 'output-type' && result.storyDuration)
+      result.outputType = 'image-narrative'
+    if (contractFault === 'unknown-tool' && result.steps)
+      result.steps.splice(2, 0, 'run_shell')
+    if (contractFault === 'storyboard-count' && result.shots) result.shots.pop()
+    if (contractFault === 'storyboard-duration' && result.shots)
+      result.shots[0].duration = 8
     res.setHeader('Content-Type', 'application/json')
     res.end(
       JSON.stringify({
@@ -121,6 +131,9 @@ export async function createAgentFixture(root) {
     requests,
     relay,
     cloud,
+    setContractFault: (fault) => {
+      contractFault = fault
+    },
     setUseImage: (value) => {
       useImage = value
     },
@@ -413,6 +426,39 @@ export async function testAgent(page, root, profile, fixture) {
   expect(stopped.videoVersionId).toBeTruthy()
   expect(fixture.relay.requests).toHaveLength(5)
   fixture.restoreClip()
+  // Invalid plans and altered model output must cause zero media POSTs, even
+  // when a first-frame image tool is enabled and would otherwise run first.
+  fixture.setUseImage(true)
+  const mediaBefore = {
+    images: fixture.cloud.requests.length,
+    videos: fixture.relay.requests.length,
+  }
+  for (const [fault, message] of [
+    ['partial-video', '第一段'],
+    ['output-type', '输出类型'],
+    ['unknown-tool', '工具顺序'],
+    ['storyboard-count', '数量'],
+    ['storyboard-duration', '时长'],
+  ]) {
+    fixture.setContractFault(fault)
+    const invalid = await invoke('start_agent', { request: generated.request })
+    await expect
+      .poll(
+        async () => {
+          stopped = await invoke('get_agent_session', { id: invalid.id })
+          return stopped.status
+        },
+        { timeout: 15000 },
+      )
+      .toBe('paused')
+    expect(stopped.message).toContain(message)
+    expect(stopped.imageJobId).toBeNull()
+    expect(stopped.videoJobId).toBeNull()
+    expect(fixture.cloud.requests.length).toBe(mediaBefore.images)
+    expect(fixture.relay.requests.length).toBe(mediaBefore.videos)
+  }
+  fixture.setContractFault(null)
+  fixture.setUseImage(false)
   console.log(
     'PASS: real native Agent planning, installed skill loading, script/storyboard/video tools, page-reload continuity, local delivery/playback, follow-up context, vision reference, budget preflight and no resubmit after an unknown result. Local model/media fixtures only.',
   )

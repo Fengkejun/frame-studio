@@ -1,4 +1,6 @@
 use super::*;
+#[path = "contract_tests.rs"]
+mod contract_tests;
 fn fixture() -> (Plan, Session) {
     let config:Config=serde_json::from_value(json!({"providerId":"p","video":{"region":"singapore","resolution":"480P","wulusai":{"baseUrl":"https://example.com","model":"grok-imagine-video-1.5-lite","mode":"text","ratio":null,"budgetReservationMicroUsd":500000}},"image":null,"budgetMicroUsd":1000000,"autoSearchSkills":false})).unwrap();
     let plan:Plan=serde_json::from_value(json!({"title":"短片","summary":"连续叙事","duration":12,"storyDuration":12,"shotCount":3,"production":{"style":"二维","characters":"同一小猫","scene":"屋顶","rules":"雨夜不变"},"steps":["write_story","write_storyboard","generate_video"],"skillIds":["anime-story"],"skillSearchQuery":"","generationMode":"text"})).unwrap();
@@ -74,7 +76,7 @@ fn script_only_plans_do_not_request_media_and_keep_a_valid_advanced_graph() {
 #[test]
 fn rounding_drift_is_aligned_without_another_model_request() {
     let mut value = json!({"shots":[{"id":"1","title":"镜头","description":"动作","duration":4.1,"characters":[],"dialogue":"","camera":"推进","imagePrompt":"首帧","videoPrompt":"动作"},{"id":"2","title":"镜头","description":"动作","duration":4.1,"characters":[],"dialogue":"","camera":"推进","imagePrompt":"首帧","videoPrompt":"动作"},{"id":"3","title":"镜头","description":"动作","duration":4.1,"characters":[],"dialogue":"","camera":"推进","imagePrompt":"首帧","videoPrompt":"动作"}]});
-    align_storyboard(&mut value, 12).unwrap();
+    align_storyboard(&mut value, 3, 12.0).unwrap();
     let total: f64 = value["shots"]
         .as_array()
         .unwrap()
@@ -82,5 +84,5 @@ fn rounding_drift_is_aligned_without_another_model_request() {
         .map(|s| s["duration"].as_f64().unwrap())
         .sum();
     assert!((total - 12.0).abs() < 0.001);
-    assert!(align_storyboard(&mut value, 15).is_err());
+    assert!(align_storyboard(&mut value, 3, 15.0).is_err());
 }

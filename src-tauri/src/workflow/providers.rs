@@ -367,7 +367,7 @@ fn ollama_output_schema(node: &WorkflowNode) -> Value {
 }
 
 pub async fn generate(p: &Provider, node: &WorkflowNode, input: &Value) -> AppResult<Value> {
-    let value = generate_json(
+    let mut value = generate_json(
         p,
         &system_prompt(node),
         input,
@@ -377,13 +377,11 @@ pub async fn generate(p: &Provider, node: &WorkflowNode, input: &Value) -> AppRe
     .await?;
     validate_output(&node.kind, &value)?;
     if node.kind == NodeKind::Storyboard {
-        let shots = value["shots"].as_array().ok_or("分镜结构无效")?;
-        let total: f64 = shots.iter().filter_map(|s| s["duration"].as_f64()).sum();
-        if shots.len() != node.config.shot_count as usize
-            || (total - f64::from(node.config.duration)).abs() > 0.5
-        {
-            return Err("分镜数量或总时长不符合配置，请调整任务要求后重跑；未自动重试".into());
-        }
+        super::contracts::align_storyboard(
+            &mut value,
+            node.config.shot_count,
+            f64::from(node.config.duration),
+        )?;
     }
     Ok(value)
 }

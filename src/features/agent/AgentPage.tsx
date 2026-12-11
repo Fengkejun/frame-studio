@@ -219,6 +219,17 @@ export function AgentPage({
   const videoUrl =
     videoPreview?.versionId === current?.videoVersionId ? videoPreview?.url : ''
   const currentWorkflow = workflow?.id === current?.workflowId ? workflow : null
+  const makingVideo = current?.plan?.steps.includes('generate_video') ?? false
+  const storyboardDuration = current?.plan
+    ? makingVideo
+      ? current.plan.duration
+      : current.plan.storyDuration
+    : 0
+  const incompleteVideo = !!(
+    current?.plan &&
+    makingVideo &&
+    current.plan.storyDuration !== current.plan.duration
+  )
   const story = currentWorkflow?.nodes.find((n) => n.kind === 'story')?.output
     ?.value
   const board = currentWorkflow?.nodes.find((n) => n.kind === 'storyboard')
@@ -342,26 +353,24 @@ export function AgentPage({
                   <div className="agent-plan-facts">
                     <span>剧本 {current.plan.storyDuration} 秒</span>
                     <span>
-                      {current.plan.steps.includes('generate_video')
-                        ? '本次视频'
-                        : '分镜段落'}{' '}
-                      {current.plan.duration} 秒
+                      {makingVideo ? '本次视频' : '分镜'} {storyboardDuration}{' '}
+                      秒
                     </span>
                     <span>{current.plan.shotCount} 个分镜</span>
                     <span>
-                      {current.plan.generationMode === 'frame'
-                        ? '使用参考首帧'
-                        : '连续文生视频'}
+                      {makingVideo
+                        ? current.plan.generationMode === 'frame'
+                          ? '原生视频 · 参考首帧'
+                          : '原生视频 · 文生模式'
+                        : '仅剧本与分镜 · 未生成视频'}
                     </span>
                   </div>
-                  {current.plan.steps.includes('generate_video') &&
-                    current.plan.storyDuration > current.plan.duration && (
-                      <p className="agent-scope-note">
-                        完整剧本 {current.plan.storyDuration}{' '}
-                        秒，本次仅制作第一段 {current.plan.duration}{' '}
-                        秒；长片尚需后续段落与衔接制作。
-                      </p>
-                    )}
+                  {incompleteVideo && (
+                    <p className="agent-scope-note">
+                      完整剧本 {current.plan.storyDuration} 秒，本次仅制作第一段{' '}
+                      {current.plan.duration} 秒；长片尚需后续段落与衔接制作。
+                    </p>
+                  )}
                 </article>
               )}
               <details className="agent-progress" open={api.running(current)}>
@@ -427,8 +436,8 @@ export function AgentPage({
                   <div>
                     <span>▸</span>
                     <h2>
-                      {current.status === 'succeeded'
-                        ? '你的短片已就绪'
+                      {current.status === 'succeeded' && !incompleteVideo
+                        ? '视频草稿已保存 · 待审看'
                         : '候选视频 · 需要审看'}
                     </h2>
                   </div>
