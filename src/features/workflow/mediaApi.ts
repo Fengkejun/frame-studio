@@ -52,6 +52,7 @@ export interface ImageRequest {
   workflowJson?: string
   outputNodeId?: string
   referenceVersionId?: string | null
+  denoise?: number
 }
 export interface ImageJob {
   id: string

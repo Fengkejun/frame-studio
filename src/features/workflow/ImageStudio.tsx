@@ -541,10 +541,25 @@ export function ImageStudio({
                     {job.request.count} 张 · Seed {job.request.seed} ·{' '}
                     {job.request.steps} 步
                   </p>
+                  <p>
+                    方式：
+                    {job.request.referenceVersionId
+                      ? job.request.workflowJson
+                        ? '自定义工作流 · 含参考图'
+                        : '图生图重绘'
+                      : job.request.workflowJson
+                        ? '自定义工作流'
+                        : '文生图'}
+                  </p>
                   {job.request.referenceVersionId && (
                     <p>
                       参考图版本：{versionLabel(job.request.referenceVersionId)}
                     </p>
+                  )}
+                  {((!job.request.workflowJson &&
+                    !!job.request.referenceVersionId) ||
+                    job.request.workflowJson?.includes('{{denoise}}')) && (
+                    <p>重绘幅度：{(job.request.denoise ?? 1).toFixed(2)}</p>
                   )}
                   <p>正面：{job.request.positive}</p>
                   <p>负面：{job.request.negative || '无'}</p>
@@ -693,6 +708,7 @@ function ImageForm({
     workflowJson: '',
     outputNodeId: '',
     referenceVersionId: null,
+    denoise: 0.65,
   }))
   const [mode, setMode] = useState<'standard' | 'flux' | 'custom'>('standard')
   const [checkpoints, setCheckpoints] = useState<string[]>([])
@@ -717,6 +733,7 @@ function ImageForm({
             workflowJson: saved.workflowJson ?? '',
             outputNodeId: saved.outputNodeId ?? '',
             referenceVersionId: null,
+            denoise: saved.denoise ?? 0.65,
           }))
           setMode(
             saved.workflowJson
@@ -795,7 +812,35 @@ function ImageForm({
       onError(errorMessage(error))
     }
   }
-  const batchRequest: api.ImageRequest = {
+  const roleVersionIds = new Set(roleReferences.map((role) => role.versionId))
+  const referenceOptions = (
+    <>
+      {!!roleReferences.length && (
+        <optgroup label="角色参考图">
+          {roleReferences.map((role) => (
+            <option key={role.roleName} value={role.versionId}>
+              {role.roleName} ·{' '}
+              {assets.find((asset) => asset.versionId === role.versionId)
+                ?.name ?? role.versionId}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      <optgroup label="本地素材版本">
+        {assets
+          .filter((asset) => !roleVersionIds.has(asset.versionId))
+          .map((asset) => (
+            <option key={asset.versionId} value={asset.versionId}>
+              {asset.name} · {versionLabel(asset.versionId)}
+            </option>
+          ))}
+      </optgroup>
+    </>
+  )
+  const showDenoise =
+    (mode === 'standard' && !!request.referenceVersionId) ||
+    (mode === 'custom' && !!request.workflowJson?.includes('{{denoise}}'))
+  const submission: api.ImageRequest = {
     ...request,
     checkpoint:
       mode === 'flux' ? 'flux1-dev-fp8.safetensors' : request.checkpoint,
@@ -803,7 +848,7 @@ function ImageForm({
     preset: mode === 'flux' ? 'flux1-dev-fp8' : 'sd',
     workflowJson: mode === 'custom' ? request.workflowJson : '',
     outputNodeId: mode === 'custom' ? request.outputNodeId : '',
-    referenceVersionId: mode === 'custom' ? request.referenceVersionId : null,
+    referenceVersionId: mode === 'flux' ? null : request.referenceVersionId,
   }
   return (
     <form
@@ -818,19 +863,7 @@ function ImageForm({
                 'ComfyUI 未识别 flux1-dev-fp8.safetensors；请检查 models/checkpoints 路径并重启 ComfyUI',
               )
           }
-          await onStart({
-            ...request,
-            checkpoint:
-              mode === 'flux'
-                ? 'flux1-dev-fp8.safetensors'
-                : request.checkpoint,
-            negative: mode === 'flux' ? '' : request.negative,
-            preset: mode === 'flux' ? 'flux1-dev-fp8' : 'sd',
-            workflowJson: mode === 'custom' ? request.workflowJson : '',
-            outputNodeId: mode === 'custom' ? request.outputNodeId : '',
-            referenceVersionId:
-              mode === 'custom' ? request.referenceVersionId : null,
-          })
+          await onStart(submission)
         })().catch((error: unknown) => onError(errorMessage(error)))
       }}
     >
@@ -873,7 +906,6 @@ function ImageForm({
               if (next === 'flux')
                 setRequest((current) => ({
                   ...current,
-                  checkpoint: 'flux1-dev-fp8.safetensors',
                   width: 1024,
                   height: 1024,
                   steps: 20,
@@ -881,7 +913,7 @@ function ImageForm({
                 }))
             }}
           >
-            <option value="standard">内置 SD 文生图</option>
+            <option value="standard">Stable Diffusion（本机 ComfyUI）</option>
             <option value="flux">内置 FLUX.1-dev FP8 文生图</option>
             <option value="custom">导入 API 格式工作流</option>
           </select>
@@ -889,7 +921,9 @@ function ImageForm({
         {mode !== 'custom' ? (
           <>
             <label className="field-label">
-              Checkpoint 模型
+              标准 Stable Diffusion checkpoint（例如兼容 SD v1.x、SD 1.5 或 SDXL
+              的模型文件）。将文件放进 ComfyUI 的 models/checkpoints
+              文件夹并重启服务后，在此检测选择。
               <input
                 list="comfy-checkpoints"
                 aria-label="Checkpoint 模型"
@@ -913,8 +947,28 @@ function ImageForm({
             <p className="field-hint">
               {mode === 'flux'
                 ? 'FLUX.1-dev FP8 单文件预设：CFG 1、Euler / simple，使用 FLUX 专用 latent 与 guidance；负面提示词不参与此预设。需遵守模型的非商业许可，显存和出图效果请在本机验证。'
-                : '标准 SD 1.5 / SDXL 文生图流程。'}
+                : '本机 Stable Diffusion 标准 checkpoint 流程；可加载兼容的 SD v1.x、SD 1.5 或 SDXL 模型文件。模型由本机 ComfyUI 执行，不经过视频中转站。'}
             </p>
+            {mode === 'standard' && (
+              <>
+                <label className="field-label">
+                  参考图（可选）
+                  <select
+                    aria-label="本机图生图参考图"
+                    value={request.referenceVersionId ?? ''}
+                    onChange={(e) =>
+                      field('referenceVersionId', e.target.value || null)
+                    }
+                  >
+                    <option value="">文生图（不使用参考图）</option>
+                    {referenceOptions}
+                  </select>
+                </label>
+                <p className="field-hint">
+                  可选择角色图或任意本地素材版本。参考图按目标尺寸缩放，比例不同时会拉伸；这是参考图重绘，不保证人物身份一致。
+                </p>
+              </>
+            )}
           </>
         ) : (
           <>
@@ -948,7 +1002,7 @@ function ImageForm({
               />
             </label>
             <label className="field-label">
-              角色参考图（可选）
+              参考图（角色或本地素材，可选）
               <select
                 aria-label="ComfyUI 角色参考图"
                 value={request.referenceVersionId ?? ''}
@@ -957,23 +1011,36 @@ function ImageForm({
                 }
               >
                 <option value="">不使用参考图</option>
-                {roleReferences.map((role) => (
-                  <option key={role.roleName} value={role.versionId}>
-                    {role.roleName} ·{' '}
-                    {assets.find((a) => a.versionId === role.versionId)?.name ??
-                      role.versionId}
-                  </option>
-                ))}
+                {referenceOptions}
               </select>
             </label>
             <p className="field-hint">
               从 ComfyUI 导出 API 格式，在对应输入值中使用 {'{{positive}}'}、
               {'{{negative}}'}、{'{{seed}}'}、{'{{width}}'}、{'{{height}}'}、
-              {'{{steps}}'}、{'{{count}}'}、{'{{checkpoint}}'}；图生图请在
-              LoadImage.image 中使用 {'{{reference_image}}'}{' '}
-              并选择角色参考图。输出前缀可用 {'{{output_prefix}}'}。
+              {'{{steps}}'}、{'{{count}}'}、{'{{checkpoint}}'}、{'{{denoise}}'}
+              ；图生图请在 LoadImage.image 中使用 {'{{reference_image}}'}{' '}
+              并选择参考图。输出前缀可用 {'{{output_prefix}}'}。
             </p>
           </>
+        )}
+        {showDenoise && (
+          <label className="field-label">
+            重绘幅度：{(request.denoise ?? 0.65).toFixed(2)}
+            <input
+              aria-label="图生图重绘幅度"
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={request.denoise ?? 0.65}
+              onChange={(e) => field('denoise', Number(e.target.value))}
+            />
+            <span className="field-hint">
+              数值越低越保留参考图，数值越高越偏向提示词重绘。
+              {mode === 'custom' &&
+                '自定义工作流只在使用 {{denoise}} 的输入中应用此数值。'}
+            </span>
+          </label>
         )}
         <label className="field-label">
           正面提示词
@@ -1060,7 +1127,7 @@ function ImageForm({
         </p>
         <BatchSubmit
           targets={batchTargets}
-          request={{ kind: 'comfy', request: batchRequest }}
+          request={{ kind: 'comfy', request: submission }}
           disabled={disabled || !loaded || testing}
           onStart={onBatch}
         />

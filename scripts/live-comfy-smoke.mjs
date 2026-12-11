@@ -36,12 +36,13 @@ export async function testLiveComfy(page, root) {
   await page.getByRole('spinbutton', { name: '候选数量' }).fill('1')
   const jobs = page.locator('.image-job-history').last().locator('article')
   const before = await jobs.count()
+  const assetsBefore = await page.locator('.asset-card').count()
   await page.getByRole('button', { name: '生成 1 张候选图' }).click()
   await expect(jobs).toHaveCount(before + 1, { timeout: 15000 })
   await expect(jobs.first().getByText('已完成', { exact: true })).toBeVisible({
     timeout: 90000,
   })
-  await expect(page.locator('.asset-card')).toHaveCount(9)
+  await expect(page.locator('.asset-card')).toHaveCount(assetsBefore + 1)
   const referenceGraph = {
     12: {
       class_type: 'LoadImage',
@@ -63,7 +64,7 @@ export async function testLiveComfy(page, root) {
   await expect(jobs.first().getByText('已完成', { exact: true })).toBeVisible({
     timeout: 90000,
   })
-  await expect(page.locator('.asset-card')).toHaveCount(10)
+  await expect(page.locator('.asset-card')).toHaveCount(assetsBefore + 2)
   await page
     .getByLabel('ComfyUI 工作流模式')
     .evaluate((element) =>

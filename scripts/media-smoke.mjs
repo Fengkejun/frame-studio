@@ -16,6 +16,10 @@ export async function testMedia(page, root) {
   let loseResponse = false
   let fluxAvailable = false
   let fluxNodesAvailable = false
+  let uploadFails = false
+  let holdUpload = false
+  let releaseUpload
+  const interrupts = []
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost')
     res.setHeader('Content-Type', 'application/json')
@@ -51,6 +55,15 @@ export async function testMedia(page, root) {
       const chunks = []
       for await (const chunk of req) chunks.push(chunk)
       uploads.push(Buffer.concat(chunks))
+      if (uploadFails) {
+        res.writeHead(503)
+        res.end('{}')
+        return
+      }
+      if (holdUpload)
+        await new Promise((resolve) => {
+          releaseUpload = resolve
+        })
       res.end(JSON.stringify({ name: 'uploaded-reference.png', subfolder: '' }))
     } else if (url.pathname === '/prompt') {
       let body = ''
@@ -80,8 +93,11 @@ export async function testMedia(page, root) {
       }
       const id = url.pathname.split('/').at(-1)
       const n = Number(id.split('-').at(-1)) - 1
-      const count = (submissions[n].prompt['5'] ?? submissions[n].prompt['27'])
-        .inputs.batch_size
+      const prompt = submissions[n].prompt
+      const count =
+        prompt['5']?.inputs.batch_size ??
+        prompt['27']?.inputs.batch_size ??
+        prompt['13']?.inputs.amount
       const outputId = Object.entries(submissions[n].prompt).find(
         ([, node]) => node.class_type === 'SaveImage',
       )?.[0]
@@ -113,6 +129,8 @@ export async function testMedia(page, root) {
       res.setHeader('Content-Type', 'image/png')
       res.end(png)
     } else {
+      if (url.pathname === '/interrupt' || url.pathname === '/queue')
+        interrupts.push(url.pathname)
       res.writeHead(404)
       res.end('{}')
     }
@@ -570,8 +588,213 @@ export async function testMedia(page, root) {
     expect(flux['35'].class_type).toBe('FluxGuidance')
     expect(flux['30'].inputs.ckpt_name).toBe('flux1-dev-fp8.safetensors')
     expect(flux['33'].inputs.text).toBe('')
+
+    // Built-in SD img2img uses an ordinary imported asset; no role binding is required.
+    await page.getByLabel('ComfyUI 工作流模式').selectOption('standard')
+    await expect(page.getByLabel('Checkpoint 模型')).toHaveValue(
+      'fixture-sd.safetensors',
+    )
+    await page.getByLabel('导入本地图片').setInputFiles({
+      name: '独立重绘参考图.png',
+      mimeType: 'image/png',
+      buffer: png,
+    })
+    await expect(
+      page.locator('.asset-card').filter({ hasText: '独立重绘参考图.png' }),
+    ).toBeVisible()
+    const reference = await page.evaluate(async () => {
+      const assets =
+        await globalThis.__TAURI_INTERNALS__.invoke('list_image_assets')
+      return assets.find((asset) => asset.name === '独立重绘参考图.png')
+        .versionId
+    })
+    await page.getByLabel('本机图生图参考图').selectOption(reference)
+    await page.getByLabel('图生图重绘幅度').fill('0.35')
+    await page.getByLabel('宽度', { exact: true }).fill('512')
+    await page.getByLabel('高度', { exact: true }).fill('768')
+    await page.getByLabel('候选数量', { exact: true }).fill('2')
+    await page.getByLabel('随机种子 Seed').fill('123')
+    const selectedBefore = await page
+      .locator('.first-frame-target')
+      .textContent()
+    const assetsBefore = await page.locator('.asset-card').count()
+    let jobCount = await jobs.count()
+    let submitted = submissions.length
+    let uploaded = uploads.length
+
+    // Rejected parameters and a missing source must fail before upload or generation.
+    const invalid = await page.evaluate(
+      async ({ reference, baseUrl }) => {
+        const invoke = globalThis.__TAURI_INTERNALS__.invoke
+        const saved = await invoke('image_settings')
+        const request = {
+          ...saved,
+          baseUrl,
+          preset: 'sd',
+          checkpoint: 'fixture-sd.safetensors',
+          workflowJson: '',
+          outputNodeId: '',
+          referenceVersionId: reference,
+          denoise: 0.35,
+        }
+        const errors = []
+        for (const overrides of [
+          { denoise: 0 },
+          { denoise: 1.01 },
+          { checkpoint: '' },
+          { referenceVersionId: '' },
+          { referenceVersionId: 'missing-version' },
+          { preset: 'flux1-dev-fp8', checkpoint: 'flux1-dev-fp8.safetensors' },
+        ]) {
+          try {
+            await invoke('start_image_job', {
+              request: { ...request, ...overrides },
+            })
+            errors.push('unexpected success')
+          } catch (error) {
+            errors.push(String(error))
+          }
+        }
+        return errors
+      },
+      { reference, baseUrl },
+    )
+    expect(invalid).toHaveLength(6)
+    expect(invalid.every((message) => message !== 'unexpected success')).toBe(
+      true,
+    )
+    expect(submissions).toHaveLength(submitted)
+    expect(uploads).toHaveLength(uploaded)
+    await expect(jobs).toHaveCount(jobCount)
+
+    // Upload failures precede /prompt and are known failures, not unknown generations.
+    uploadFails = true
+    await generate()
+    await expect(jobs).toHaveCount(++jobCount)
+    await expect(jobs.first().getByText('失败', { exact: true })).toBeVisible()
+    expect(submissions).toHaveLength(submitted)
+    expect(uploads).toHaveLength(++uploaded)
+    uploadFails = false
+
+    // Stopping while the reference uploads prevents the later generation POST.
+    holdUpload = true
+    await generate()
+    await expect(jobs).toHaveCount(++jobCount)
+    await expect.poll(() => typeof releaseUpload).toBe('function')
+    await jobs.first().getByRole('button', { name: '停止等待' }).click()
+    releaseUpload()
+    releaseUpload = undefined
+    holdUpload = false
+    await expect(jobs.first().getByText('失败', { exact: true })).toBeVisible()
+    await expect(jobs.first()).toContainText('尚未向 ComfyUI 发送生成请求')
+    expect(submissions).toHaveLength(submitted)
+    expect(uploads).toHaveLength(++uploaded)
+
+    // A known img2img prompt survives WebView reload and is only polled on resume.
+    hold = true
+    await generate()
+    await expect(jobs).toHaveCount(++jobCount)
+    await expect(
+      jobs.first().getByText('生成中', { exact: true }),
+    ).toBeVisible()
+    expect(submissions).toHaveLength(++submitted)
+    expect(uploads).toHaveLength(++uploaded)
+    const img2img = submissions.at(-1).prompt
+    expect(img2img['5']).toBeUndefined()
+    expect(img2img['10'].inputs.image).toBe('uploaded-reference.png')
+    expect(img2img['11'].inputs).toMatchObject({ width: 512, height: 768 })
+    expect(img2img['12'].class_type).toBe('VAEEncode')
+    expect(img2img['13'].inputs.amount).toBe(2)
+    expect(img2img['3'].inputs).toMatchObject({
+      latent_image: ['13', 0],
+      denoise: 0.35,
+      seed: 123,
+    })
+    await jobs.first().getByRole('button', { name: '停止等待' }).click()
+    await expect(
+      jobs.first().getByText('待继续查询', { exact: true }),
+    ).toBeVisible()
+    await reloadFixtureProject(page)
+    await page.getByRole('button', { name: '工作流', exact: true }).click()
+    await openStudio()
+    await page.getByRole('button', { name: '本机 ComfyUI' }).click()
+    // The last strength is reused, but a new form never silently inherits a source image.
+    await expect(page.getByLabel('本机图生图参考图')).toHaveValue('')
+    await page.getByLabel('本机图生图参考图').selectOption(reference)
+    await expect(page.getByLabel('图生图重绘幅度')).toHaveValue('0.35')
+    await jobs.first().locator('details summary').click()
+    await expect(jobs.first()).toContainText('图生图重绘')
+    await expect(jobs.first()).toContainText('重绘幅度：0.35')
+    hold = false
+    await jobs.first().getByRole('button', { name: '继续查询原任务' }).click()
+    await expect(jobs.first().getByText('已完成', { exact: true })).toBeVisible(
+      { timeout: 15000 },
+    )
+    expect(submissions).toHaveLength(submitted)
+    expect(uploads).toHaveLength(uploaded)
+    await expect(page.locator('.first-frame-target')).toHaveText(selectedBefore)
+    await page.getByRole('button', { name: '本地素材库', exact: true }).click()
+    await expect(page.locator('.asset-card')).toHaveCount(assetsBefore + 2)
+
+    // Unknown submissions remain unknown and cannot be resumed as a new generation.
+    loseResponse = true
+    await generate()
+    await expect(jobs).toHaveCount(++jobCount)
+    await expect(
+      jobs.first().getByText('提交结果未知', { exact: true }),
+    ).toBeVisible()
+    await expect(
+      jobs.first().getByRole('button', { name: '继续查询原任务' }),
+    ).toHaveCount(0)
+    expect(submissions).toHaveLength(++submitted)
+    expect(uploads).toHaveLength(++uploaded)
+    loseResponse = false
+
+    // Clearing the reference restores the original text-to-image graph, regardless of strength.
+    await page.getByLabel('本机图生图参考图').selectOption('')
+    await generate()
+    await expect(jobs).toHaveCount(++jobCount)
+    await expect(jobs.first().getByText('已完成', { exact: true })).toBeVisible(
+      { timeout: 15000 },
+    )
+    expect(submissions).toHaveLength(++submitted)
+    expect(uploads).toHaveLength(uploaded)
+    expect(submissions.at(-1).prompt['5'].class_type).toBe('EmptyLatentImage')
+    expect(submissions.at(-1).prompt['3'].inputs.denoise).toBe(1)
+    expect(submissions.at(-1).prompt['10']).toBeUndefined()
+
+    // Batch submission retains the same immutable source and img2img parameters.
+    await page.getByLabel('本机图生图参考图').selectOption(reference)
+    await page.getByLabel('候选数量', { exact: true }).fill('1')
+    await page.locator('.batch-submit summary').click()
+    await page
+      .getByRole('button', { name: '选择全部镜头', exact: true })
+      .click()
+    await page
+      .getByRole('button', { name: '提交批量图片队列', exact: true })
+      .click()
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(async () => {
+            const settings =
+              await globalThis.__TAURI_INTERNALS__.invoke('image_settings')
+            const batches = await globalThis.__TAURI_INTERNALS__.invoke(
+              'list_image_batches',
+              { workflowId: settings.context.workflowId },
+            )
+            return batches[0]?.status
+          }),
+        { timeout: 20000 },
+      )
+      .toBe('succeeded')
+    expect(submissions).toHaveLength(++submitted)
+    expect(uploads).toHaveLength(++uploaded)
+    expect(submissions.at(-1).prompt['13'].inputs.amount).toBe(1)
+    expect(submissions.at(-1).prompt['3'].inputs.denoise).toBe(0.35)
+    expect(interrupts).toEqual([])
     console.log(
-      'PASS: real native image IPC, FLUX FP8 preset and missing-model guard, custom ComfyUI graph and reference upload, candidate persistence, explicit selection, resume without resubmit, errors, imports and storyboard version isolation. Fixture images only; no AI inference.',
+      'PASS: real native image IPC, built-in SD img2img and batch parameters, upload failure/cancellation, saved candidates and source isolation, resume without upload/resubmit, unknown-response safety, FLUX and custom graphs. Fixture images only; no AI inference.',
     )
   } catch (error) {
     await page.screenshot({
@@ -580,6 +803,7 @@ export async function testMedia(page, root) {
     })
     throw error
   } finally {
+    releaseUpload?.()
     await new Promise((resolve) => server.close(resolve))
   }
 }

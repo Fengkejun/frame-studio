@@ -5,6 +5,8 @@ src-tauri/binaries/
 src-tauri/gen/schemas/
 test-results/
 playwright-report/
+tests/fixtures/voice.wav
+tests/fixtures/music.wav
 artifacts/
 .firecrawl/
 .env

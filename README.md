@@ -8,6 +8,14 @@ AI 短视频创作桌面应用。支持故事、分镜和提示词可视化工�
 
 配音使用可配置的 OpenAI 兼容语音服务，生成后试听并手动选入时间线。操作说明见 [AI 配音生成](docs/voiceover-workflow.md)；字幕识别、校对和 SRT 下载见 [配音自动字幕](docs/subtitle-workflow.md)；波形与配音起点调整见 [音频时间对齐](docs/audio-alignment-workflow.md)；镜头转场与声音淡化见 [转场与淡入淡出](docs/transitions-audio-fades.md)；跨设备迁移见 [项目素材包](docs/project-bundles.md)。
 
+## 计划与实施路线
+
+- [总体计划](tasks/plan.md)：本地模型推荐/下载、OpenAI/Gemini/自定义 API、一句话生成完整视频的阶段安排与验收点。
+- [当前任务清单](tasks/todo.md)：按阶段追踪待办与验证状态。
+- [本地/云端混合制作规格](spec/local-cloud-production.md)：模型、人物、角色配音、自动制作和恢复的详细要求。
+- [能力地图](spec/capability-map.md)：查看模块职责与依赖。
+- [Stable Diffusion 源码审读](docs/stable-diffusion-source-review.md)：指定仓库的功能范围和融合边界。
+
 ## 技术栈
 
 - Tauri 2 / Rust：桌面窗口、原生命令及权限边界。

@@ -33,6 +33,11 @@ pub struct ImageRequest {
     pub reference_version_id: Option<String>,
     #[serde(default)]
     pub preset: ImagePreset,
+    #[serde(default = "default_denoise")]
+    pub denoise: f64,
+}
+fn default_denoise() -> f64 {
+    1.0
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -130,12 +135,25 @@ pub(super) fn validate(request: &ImageRequest) -> AppResult<()> {
             "请检查模型、提示词、尺寸（256–2048，64 的倍数）、步数（1–60）与候选数（1–4）".into(),
         );
     }
+    if !request.denoise.is_finite() || !(0.05..=1.0).contains(&request.denoise) {
+        return Err("图生图重绘幅度需为 0.05–1.0".into());
+    }
+    if request.reference_version_id.as_ref().is_some_and(|id| {
+        id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control)
+    }) {
+        return Err("请选择有效的参考图版本".into());
+    }
     if request.workflow_json.is_empty() {
-        if request.checkpoint.trim().is_empty() || request.reference_version_id.is_some() {
-            return Err("标准工作流需要 Checkpoint；参考图请使用自定义 API 工作流".into());
+        if request.checkpoint.trim().is_empty() {
+            return Err("标准工作流需要 Checkpoint 模型".into());
         }
-        if request.preset == ImagePreset::Flux1DevFp8 && request.checkpoint != FLUX_CHECKPOINT {
-            return Err("FLUX.1-dev FP8 预设需要 flux1-dev-fp8.safetensors".into());
+        if request.preset == ImagePreset::Flux1DevFp8 {
+            if request.checkpoint != FLUX_CHECKPOINT {
+                return Err("FLUX.1-dev FP8 预设需要 flux1-dev-fp8.safetensors".into());
+            }
+            if request.reference_version_id.is_some() {
+                return Err("内置 FLUX 预设仅支持文生图；参考图请使用自定义 API 工作流".into());
+            }
         }
     } else {
         if request.preset != ImagePreset::Sd {
@@ -183,6 +201,7 @@ fn custom_graph(request: &ImageRequest, id: &str, reference: &str) -> AppResult<
         ("{{steps}}", json!(request.steps)),
         ("{{seed}}", json!(request.seed)),
         ("{{count}}", json!(request.count)),
+        ("{{denoise}}", json!(request.denoise)),
         ("{{reference_image}}", json!(reference)),
         ("{{output_prefix}}", json!(format!("FrameStudio/{id}"))),
     ];
@@ -214,7 +233,7 @@ fn custom_graph(request: &ImageRequest, id: &str, reference: &str) -> AppResult<
     expand(&mut graph, &values);
     Ok(graph)
 }
-fn graph(r: &ImageRequest, id: &str) -> Value {
+fn graph(r: &ImageRequest, id: &str, reference: &str) -> Value {
     if r.preset == ImagePreset::Flux1DevFp8 {
         // Matches the API graph embedded in ComfyUI's official Flux Dev FP8 checkpoint example.
         return json!({
@@ -228,7 +247,7 @@ fn graph(r: &ImageRequest, id: &str) -> Value {
             "35":{"class_type":"FluxGuidance","inputs":{"guidance":3.5,"conditioning":["6",0]}}
         });
     }
-    json!({
+    let mut prompt = json!({
         "3":{"class_type":"KSampler","inputs":{"cfg":7,"denoise":1,"latent_image":["5",0],"model":["4",0],"negative":["7",0],"positive":["6",0],"sampler_name":"euler","scheduler":"normal","seed":r.seed,"steps":r.steps}},
         "4":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":r.checkpoint}},
         "5":{"class_type":"EmptyLatentImage","inputs":{"batch_size":r.count,"height":r.height,"width":r.width}},
@@ -236,7 +255,17 @@ fn graph(r: &ImageRequest, id: &str) -> Value {
         "7":{"class_type":"CLIPTextEncode","inputs":{"clip":["4",1],"text":r.negative}},
         "8":{"class_type":"VAEDecode","inputs":{"samples":["3",0],"vae":["4",2]}},
         "9":{"class_type":"SaveImage","inputs":{"filename_prefix":format!("FrameStudio/{id}"),"images":["8",0]}}
-    })
+    });
+    if r.reference_version_id.is_some() {
+        prompt.as_object_mut().unwrap().remove("5");
+        prompt["10"] = json!({"class_type":"LoadImage","inputs":{"image":reference}});
+        prompt["11"] = json!({"class_type":"ImageScale","inputs":{"image":["10",0],"upscale_method":"lanczos","width":r.width,"height":r.height,"crop":"disabled"}});
+        prompt["12"] = json!({"class_type":"VAEEncode","inputs":{"pixels":["11",0],"vae":["4",2]}});
+        prompt["13"] = json!({"class_type":"RepeatLatentBatch","inputs":{"samples":["12",0],"amount":r.count}});
+        prompt["3"]["inputs"]["latent_image"] = json!(["13", 0]);
+        prompt["3"]["inputs"]["denoise"] = json!(r.denoise);
+    }
+    prompt
 }
 fn save(state: &WorkflowState, job: &ImageJob) -> AppResult<()> {
     state.store.db()?.execute("INSERT INTO image_jobs VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET json=excluded.json", params![job.id,job.request.context.workflow_id,serde_json::to_string(job).map_err(|e|e.to_string())?,job.created_at]).map_err(|e|e.to_string())?;
@@ -466,6 +495,44 @@ fn launch(app: tauri::AppHandle, mut job: ImageJob, cancel: Arc<AtomicBool>, sub
         };
     });
 }
+async fn upload_reference(
+    client: &Client,
+    state: &WorkflowState,
+    job: &ImageJob,
+    version_id: &str,
+) -> AppResult<String> {
+    let entry = asset(state, version_id)?;
+    let bytes = std::fs::read(state.directory.join("assets").join(&entry.file_name))
+        .map_err(|_| "参考图原文件已丢失")?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("参考图超过 20 MB 限制".into());
+    }
+    let filename = format!("frame-studio-{}-{}", job.id, entry.file_name);
+    let part = reqwest::multipart::Part::bytes(bytes).file_name(filename);
+    let response = client
+        .post(endpoint(&job.request.base_url, "/upload/image")?)
+        .multipart(
+            reqwest::multipart::Form::new()
+                .part("image", part)
+                .text("type", "input"),
+        )
+        .send()
+        .await
+        .map_err(|_| "参考图上传响应未收到；请检查 ComfyUI 输入目录")?;
+    let body: Value = serde_json::from_slice(&limited(response, 4_000_000).await?)
+        .map_err(|_| "参考图上传响应无效")?;
+    let name = body["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .ok_or("ComfyUI 未返回参考图文件名")?;
+    let subfolder = body["subfolder"].as_str().unwrap_or("");
+    Ok(if subfolder.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{subfolder}/{name}")
+    })
+}
+
 async fn execute(
     app: &tauri::AppHandle,
     state: &WorkflowState,
@@ -475,6 +542,10 @@ async fn execute(
 ) -> AppResult<()> {
     let client = client()?;
     if submit {
+        if cancel.load(Ordering::SeqCst) {
+            job.status = "failed".into();
+            return Err("已停止提交，尚未向 ComfyUI 发送生成请求".into());
+        }
         if job.request.preset == ImagePreset::Flux1DevFp8 {
             // A failed local preflight has not sent /prompt, so it is safe to mark failed.
             if let Err(error) = preflight_flux(&client, &job.request.base_url).await {
@@ -482,44 +553,33 @@ async fn execute(
                 return Err(error);
             }
         }
-        let graph = if job.request.workflow_json.is_empty() {
-            graph(&job.request, &job.id)
+        // Upload once for built-in img2img as well as imported API workflows.
+        // Any error here precedes /prompt, so no generation has been submitted.
+        let reference = if let Some(version_id) = &job.request.reference_version_id {
+            match upload_reference(&client, state, job, version_id).await {
+                Ok(name) => name,
+                Err(error) => {
+                    job.status = "failed".into();
+                    return Err(error);
+                }
+            }
         } else {
-            let reference = if let Some(version_id) = &job.request.reference_version_id {
-                let entry = asset(state, version_id)?;
-                let bytes = std::fs::read(state.directory.join("assets").join(&entry.file_name))
-                    .map_err(|_| "参考图原文件已丢失")?;
-                if bytes.len() > MAX_IMAGE_BYTES {
-                    return Err("参考图超过 20 MB 限制".into());
+            String::new()
+        };
+        if cancel.load(Ordering::SeqCst) {
+            job.status = "failed".into();
+            return Err("已停止提交，尚未向 ComfyUI 发送生成请求；参考图可能已上传".into());
+        }
+        let graph = if job.request.workflow_json.is_empty() {
+            graph(&job.request, &job.id, &reference)
+        } else {
+            match custom_graph(&job.request, &job.id, &reference) {
+                Ok(graph) => graph,
+                Err(error) => {
+                    job.status = "failed".into();
+                    return Err(error);
                 }
-                let filename = format!("frame-studio-{}-{}", job.id, entry.file_name);
-                let part = reqwest::multipart::Part::bytes(bytes).file_name(filename);
-                let response = client
-                    .post(endpoint(&job.request.base_url, "/upload/image")?)
-                    .multipart(
-                        reqwest::multipart::Form::new()
-                            .part("image", part)
-                            .text("type", "input"),
-                    )
-                    .send()
-                    .await
-                    .map_err(|_| "参考图上传响应未收到；请检查 ComfyUI 输入目录")?;
-                let body: Value = serde_json::from_slice(&limited(response, 4_000_000).await?)
-                    .map_err(|_| "参考图上传响应无效")?;
-                let name = body["name"]
-                    .as_str()
-                    .filter(|name| !name.is_empty())
-                    .ok_or("ComfyUI 未返回参考图文件名")?;
-                let subfolder = body["subfolder"].as_str().unwrap_or("");
-                if subfolder.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{subfolder}/{name}")
-                }
-            } else {
-                String::new()
-            };
-            custom_graph(&job.request, &job.id, &reference)?
+            }
         };
         // Persisted before POST. A lost response becomes unknown, never an automatic retry.
         let response = client
@@ -655,7 +715,7 @@ mod tests {
         }))
         .unwrap();
         validate(&request).unwrap();
-        let prompt = graph(&request, "job-1");
+        let prompt = graph(&request, "job-1", "");
         assert_eq!(prompt["30"]["inputs"]["ckpt_name"], FLUX_CHECKPOINT);
         assert_eq!(prompt["27"]["class_type"], "EmptySD3LatentImage");
         assert_eq!(prompt["27"]["inputs"]["batch_size"], 2);
@@ -677,11 +737,120 @@ mod tests {
             "height":512, "steps":20, "seed":1, "count":1
         }))
         .unwrap();
-        assert!(request.preset == ImagePreset::Sd);
+        assert!(matches!(request.preset, ImagePreset::Sd));
+        assert_eq!(request.denoise, 1.0);
         assert_eq!(
-            graph(&request, "old")["5"]["class_type"],
+            graph(&request, "old", "")["5"]["class_type"],
             "EmptyLatentImage"
         );
+    }
+    #[test]
+    fn built_in_sd_img2img_encodes_reference_and_denoise() {
+        let request: ImageRequest = serde_json::from_value(json!({
+            "context":{"workflowId":"w","nodeId":"n","artifactId":"a","shotId":"s"},
+            "baseUrl":"http://127.0.0.1:8188", "checkpoint":"sd.safetensors",
+            "positive":"keep the composition, add warm light", "negative":"blur",
+            "width":512, "height":768, "steps":20, "seed":42, "count":2,
+            "referenceVersionId":"reference-v1", "denoise":0.35
+        }))
+        .unwrap();
+        validate(&request).unwrap();
+        let prompt = graph(&request, "img2img", "uploaded/reference.png");
+        assert!(prompt.get("5").is_none());
+        assert_eq!(prompt["10"]["class_type"], "LoadImage");
+        assert_eq!(prompt["10"]["inputs"]["image"], "uploaded/reference.png");
+        assert_eq!(prompt["11"]["class_type"], "ImageScale");
+        assert_eq!(prompt["11"]["inputs"]["width"], 512);
+        assert_eq!(prompt["11"]["inputs"]["height"], 768);
+        assert_eq!(prompt["12"]["class_type"], "VAEEncode");
+        assert_eq!(prompt["13"]["class_type"], "RepeatLatentBatch");
+        assert_eq!(prompt["13"]["inputs"]["amount"], 2);
+        assert_eq!(prompt["3"]["inputs"]["latent_image"], json!(["13", 0]));
+        assert_eq!(prompt["3"]["inputs"]["denoise"], 0.35);
+        assert_eq!(prompt["7"]["inputs"]["text"], "blur");
+    }
+    #[test]
+    fn denoise_must_be_finite_and_in_range() {
+        let mut request: ImageRequest = serde_json::from_value(json!({
+            "context":{"workflowId":"w","nodeId":"n","artifactId":"a","shotId":"s"},
+            "baseUrl":"http://127.0.0.1:8188", "checkpoint":"sd.safetensors",
+            "positive":"cat", "negative":"", "width":512, "height":512,
+            "steps":20, "seed":1, "count":1, "denoise":0.65
+        }))
+        .unwrap();
+        for denoise in [0.0, 1.01, f64::NAN, f64::INFINITY] {
+            request.denoise = denoise;
+            assert!(validate(&request).is_err());
+        }
+    }
+    #[test]
+    fn sd_text_to_image_ignores_saved_img2img_strength() {
+        let request: ImageRequest = serde_json::from_value(json!({
+            "context":{"workflowId":"w","nodeId":"n","artifactId":"a","shotId":"s"},
+            "baseUrl":"http://127.0.0.1:8188", "checkpoint":"sd.safetensors",
+            "positive":"cat in rain", "negative":"blur", "width":512,
+            "height":768, "steps":30, "seed":42, "count":4, "denoise":0.35
+        }))
+        .unwrap();
+        validate(&request).unwrap();
+        let prompt = graph(&request, "text", "");
+        assert_eq!(prompt["5"]["class_type"], "EmptyLatentImage");
+        assert_eq!(prompt["5"]["inputs"]["batch_size"], 4);
+        assert_eq!(prompt["3"]["inputs"]["latent_image"], json!(["5", 0]));
+        assert_eq!(prompt["3"]["inputs"]["denoise"], 1);
+        assert_eq!(prompt["3"]["inputs"]["seed"], 42);
+        assert_eq!(prompt["3"]["inputs"]["steps"], 30);
+        assert_eq!(prompt["6"]["inputs"]["text"], "cat in rain");
+        assert_eq!(prompt["7"]["inputs"]["text"], "blur");
+        assert!(prompt.get("10").is_none());
+    }
+    #[test]
+    fn built_in_presets_reject_missing_checkpoint_or_unsupported_reference() {
+        let mut request: ImageRequest = serde_json::from_value(json!({
+            "context":{"workflowId":"w","nodeId":"n","artifactId":"a","shotId":"s"},
+            "baseUrl":"http://127.0.0.1:8188", "checkpoint":"sd.safetensors",
+            "positive":"cat", "negative":"", "width":512, "height":512,
+            "steps":20, "seed":1, "count":1, "referenceVersionId":"source-v1"
+        }))
+        .unwrap();
+        validate(&request).unwrap();
+        request.checkpoint.clear();
+        assert!(validate(&request).unwrap_err().contains("Checkpoint"));
+        request.preset = ImagePreset::Flux1DevFp8;
+        request.checkpoint = FLUX_CHECKPOINT.into();
+        assert!(validate(&request).unwrap_err().contains("仅支持文生图"));
+        request.reference_version_id = None;
+        validate(&request).unwrap();
+        request.checkpoint = "other.safetensors".into();
+        assert!(validate(&request).unwrap_err().contains(FLUX_CHECKPOINT));
+    }
+    #[test]
+    fn reference_version_and_denoise_are_validated_and_round_trip() {
+        let mut request: ImageRequest = serde_json::from_value(json!({
+            "context":{"workflowId":"w","nodeId":"n","artifactId":"a","shotId":"s"},
+            "baseUrl":"http://127.0.0.1:8188", "checkpoint":"sd.safetensors",
+            "positive":"cat", "negative":"", "width":512, "height":512,
+            "steps":20, "seed":1, "count":1, "referenceVersionId":"source-v1",
+            "denoise":0.05
+        }))
+        .unwrap();
+        for denoise in [0.05, 1.0] {
+            request.denoise = denoise;
+            validate(&request).unwrap();
+            let saved = serde_json::to_string(&request).unwrap();
+            let restored: ImageRequest = serde_json::from_str(&saved).unwrap();
+            assert_eq!(restored.denoise, denoise);
+            assert_eq!(restored.reference_version_id.as_deref(), Some("source-v1"));
+        }
+        for id in [
+            String::new(),
+            " ".into(),
+            "bad\nversion".into(),
+            "x".repeat(129),
+        ] {
+            request.reference_version_id = Some(id);
+            assert!(validate(&request).is_err());
+        }
     }
     #[test]
     fn custom_api_graph_expands_typed_inputs_and_reference() {
@@ -689,10 +858,10 @@ mod tests {
             "context":{"workflowId":"w","nodeId":"n","artifactId":"a","shotId":"s"},
             "baseUrl":"http://127.0.0.1:8188", "checkpoint":"", "positive":"cat",
             "negative":"blur", "width":512, "height":768, "steps":20, "seed":42,
-            "count":2, "outputNodeId":"20", "referenceVersionId":"v1",
+            "count":2, "outputNodeId":"20", "referenceVersionId":"v1", "denoise":0.35,
             "workflowJson":serde_json::to_string(&json!({
                 "10":{"class_type":"LoadImage","inputs":{"image":"{{reference_image}}"}},
-                "12":{"class_type":"SomeSampler","inputs":{"seed":"{{seed}}","batch":"{{count}}","prompt":"portrait of {{positive}}"}},
+                "12":{"class_type":"SomeSampler","inputs":{"seed":"{{seed}}","batch":"{{count}}","denoise":"{{denoise}}","prompt":"portrait of {{positive}}"}},
                 "20":{"class_type":"SaveImage","inputs":{"images":["12",0],"filename_prefix":"{{output_prefix}}"}}
             })).unwrap()
         })).unwrap();
@@ -701,6 +870,7 @@ mod tests {
         assert_eq!(graph["10"]["inputs"]["image"], "uploaded.png");
         assert_eq!(graph["12"]["inputs"]["seed"], 42);
         assert_eq!(graph["12"]["inputs"]["batch"], 2);
+        assert_eq!(graph["12"]["inputs"]["denoise"], 0.35);
         assert_eq!(graph["12"]["inputs"]["prompt"], "portrait of cat");
         assert_eq!(
             graph["20"]["inputs"]["filename_prefix"],
@@ -758,6 +928,7 @@ mod tests {
             output_node_id: String::new(),
             reference_version_id: None,
             preset: ImagePreset::Sd,
+            denoise: 1.0,
         };
         let mut job = ImageJob {
             id: "known".into(),

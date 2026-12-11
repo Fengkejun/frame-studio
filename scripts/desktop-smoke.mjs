@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, expect } from '@playwright/test'
 import { testMedia } from './media-smoke.mjs'
+import { prepareMediaFixtures } from './prepare-media-fixtures.mjs'
 import { createCloudFixture, testCloudMedia } from './cloud-media-smoke.mjs'
 import { testLiveCloud } from './live-cloud-smoke.mjs'
 import { testLiveComfy } from './live-comfy-smoke.mjs'
@@ -59,6 +60,7 @@ const endpoint = `http://127.0.0.1:${port}`
 const cloudFixture = await createCloudFixture(root)
 const videoFixture = await createVideoFixture(root)
 const videoRelayFixture = await createVideoRelayFixture(root)
+await prepareMediaFixtures(root)
 const speechFixture = await createSpeechFixture(root)
 const transcriptionFixture = await createTranscriptionFixture(root)
 const installedModels = new Set(['fixture-model:latest'])
