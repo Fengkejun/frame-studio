@@ -16,14 +16,17 @@ import { isDesktop } from '@/shared/lib/desktop'
 import { FlowNode, type CanvasNode } from './FlowNode'
 import { NodeInspector } from './NodeInspector'
 import {
+  allNodeKinds,
   applyRun,
   catalog,
+  getStoryboardShots,
   graphError,
   invalidate,
   kinds,
   makeNode,
   makeWorkflow,
   parseWorkflow,
+  resolveEdgePorts,
   statusLabels,
   type NodeKind,
   type Provider,
@@ -234,6 +237,16 @@ function WorkflowEditor({
   }
   function validConnection(connection: Edge | Connection) {
     if (!w) return false
+    const sourceNode = w.nodes.find((n) => n.id === connection.source)
+    const targetNode = w.nodes.find((n) => n.id === connection.target)
+    if (!sourceNode || !targetNode) return false
+    const resolved = resolveEdgePorts(
+      sourceNode.kind,
+      targetNode.kind,
+      connection.sourceHandle,
+      connection.targetHandle,
+    )
+    if (!resolved) return false
     return !graphError({
       ...w,
       edges: [
@@ -242,6 +255,9 @@ function WorkflowEditor({
           id: 'candidate',
           source: connection.source,
           target: connection.target,
+          sourceHandle: resolved.sourcePort.id,
+          targetHandle: resolved.targetPort.id,
+          dataType: resolved.sourcePort.dataType,
         },
       ],
     })
@@ -421,11 +437,9 @@ function WorkflowEditor({
     }
   }
   const storyboards = w.nodes.filter(
-    (n) => n.kind === 'storyboard' && n.output && 'shots' in n.output.value,
+    (n) => n.kind === 'storyboard' && getStoryboardShots(n).length > 0,
   )
-  const shots = storyboards.flatMap((node) =>
-    node.output && 'shots' in node.output.value ? node.output.value.shots : [],
-  )
+  const shots = storyboards.flatMap((node) => getStoryboardShots(node))
   const totalShotDuration = shots.reduce(
     (total, shot) => total + shot.duration,
     0,
@@ -626,7 +640,7 @@ function WorkflowEditor({
           onDrop={(e) => {
             e.preventDefault()
             const kind = e.dataTransfer.getData('application/frame-node')
-            if (kinds.includes(kind as NodeKind))
+            if (allNodeKinds.includes(kind as NodeKind))
               add(
                 kind as NodeKind,
                 screenToFlowPosition({ x: e.clientX, y: e.clientY }),
@@ -642,22 +656,48 @@ function WorkflowEditor({
           <ReactFlow<CanvasNode>
             key={w.id}
             nodes={canvasNodes}
-            edges={w.edges.map((e) => ({
-              ...e,
-              sourceHandle: 'output',
-              targetHandle: 'input',
-              selected: selectedEdges.includes(e.id),
-              animated:
-                busy &&
-                c.activeRun?.nodes.some(
-                  (n) => n.nodeId === e.target && n.status === 'running',
-                ),
-            }))}
+            edges={w.edges.map((e) => {
+              const sourceNode = w.nodes.find((n) => n.id === e.source)
+              const targetNode = w.nodes.find((n) => n.id === e.target)
+              const resolved =
+                sourceNode && targetNode
+                  ? resolveEdgePorts(
+                      sourceNode.kind,
+                      targetNode.kind,
+                      e.sourceHandle,
+                      e.targetHandle,
+                    )
+                  : null
+              return {
+                ...e,
+                sourceHandle:
+                  resolved?.sourcePort.id ?? e.sourceHandle ?? 'text_out',
+                targetHandle:
+                  resolved?.targetPort.id ?? e.targetHandle ?? 'text_in',
+                selected: selectedEdges.includes(e.id),
+                animated:
+                  busy &&
+                  c.activeRun?.nodes.some(
+                    (n) => n.nodeId === e.target && n.status === 'running',
+                  ),
+              }
+            })}
             nodeTypes={nodeTypes}
             onNodesChange={nodesChange}
             onEdgesChange={edgesChange}
             onNodeDragStart={c.checkpoint}
             onConnect={(connection) => {
+              const sourceNode = w.nodes.find((n) => n.id === connection.source)
+              const targetNode = w.nodes.find((n) => n.id === connection.target)
+              const resolved =
+                sourceNode && targetNode
+                  ? resolveEdgePorts(
+                      sourceNode.kind,
+                      targetNode.kind,
+                      connection.sourceHandle,
+                      connection.targetHandle,
+                    )
+                  : null
               const next = {
                 ...w,
                 edges: [
@@ -666,6 +706,15 @@ function WorkflowEditor({
                     id: crypto.randomUUID(),
                     source: connection.source,
                     target: connection.target,
+                    sourceHandle:
+                      resolved?.sourcePort.id ??
+                      connection.sourceHandle ??
+                      undefined,
+                    targetHandle:
+                      resolved?.targetPort.id ??
+                      connection.targetHandle ??
+                      undefined,
+                    dataType: resolved?.sourcePort.dataType,
                   },
                 ],
               }
@@ -788,24 +837,22 @@ function WorkflowEditor({
           <div className="storyboard-strip">
             {storyboards.length ? (
               storyboards.flatMap((node) =>
-                node.output && 'shots' in node.output.value
-                  ? node.output.value.shots.map((shot) => (
-                      <button
-                        key={`${node.id}-${shot.id}`}
-                        className="storyboard-card"
-                        onClick={() => setSelected([node.id])}
-                      >
-                        <span>
-                          {shot.id} <em>{shot.duration}s</em>
-                        </span>
-                        <strong>{shot.title}</strong>
-                        <p>{shot.description}</p>
-                        <small>
-                          {node.stale ? '上游已修改 · 待更新' : shot.camera}
-                        </small>
-                      </button>
-                    ))
-                  : [],
+                getStoryboardShots(node).map((shot) => (
+                  <button
+                    key={`${node.id}-${shot.id}`}
+                    className="storyboard-card"
+                    onClick={() => setSelected([node.id])}
+                  >
+                    <span>
+                      {shot.id} <em>{shot.duration}s</em>
+                    </span>
+                    <strong>{shot.title}</strong>
+                    <p>{shot.description}</p>
+                    <small>
+                      {node.stale ? '上游已修改 · 待更新' : shot.camera}
+                    </small>
+                  </button>
+                )),
               )
             ) : (
               <div className="storyboard-empty">
@@ -877,76 +924,73 @@ function WorkflowEditor({
             ) : (
               <div className="video-shot-list">
                 {storyboards.flatMap((node) =>
-                  node.output && 'shots' in node.output.value
-                    ? node.output.value.shots.map((shot, index) => (
-                        <article
-                          className="video-shot-card"
-                          key={`${node.id}-${shot.id}`}
+                  getStoryboardShots(node).map((shot, index) => (
+                    <article
+                      className="video-shot-card"
+                      key={`${node.id}-${shot.id}`}
+                    >
+                      <div className="video-shot-meta">
+                        <span className="badge">镜头 {index + 1}</span>
+                        <strong>{shot.title}</strong>
+                        <span>{shot.duration} 秒</span>
+                        <span className="badge">
+                          {comfyJobs[`${w.id}:${shot.id}`]
+                            ? {
+                                queued: '排队中',
+                                running: '生成中',
+                                succeeded: '已完成',
+                                failed: '失败',
+                              }[comfyJobs[`${w.id}:${shot.id}`]!.status]
+                            : node.stale
+                              ? '分镜待更新'
+                              : '待生成视频'}
+                        </span>
+                      </div>
+                      <p>{shot.description}</p>
+                      <div className="video-prompts">
+                        <section>
+                          <h3>首帧画面提示词</h3>
+                          <p>{shot.imagePrompt}</p>
+                        </section>
+                        <section>
+                          <h3>视频动作与运镜提示词</h3>
+                          <p>{shot.videoPrompt}</p>
+                        </section>
+                      </div>
+                      <div className="video-shot-actions">
+                        <small className="field-hint">
+                          {shot.id} · {shot.camera}
+                        </small>
+                        <button
+                          className={`small-button ${queuedShots.includes(shot.id) ? 'is-queued' : ''}`}
+                          onClick={() => toggleShot(shot.id)}
                         >
-                          <div className="video-shot-meta">
-                            <span className="badge">镜头 {index + 1}</span>
-                            <strong>{shot.title}</strong>
-                            <span>{shot.duration} 秒</span>
-                            <span className="badge">
-                              {comfyJobs[`${w.id}:${shot.id}`]
-                                ? {
-                                    queued: '排队中',
-                                    running: '生成中',
-                                    succeeded: '已完成',
-                                    failed: '失败',
-                                  }[comfyJobs[`${w.id}:${shot.id}`]!.status]
-                                : node.stale
-                                  ? '分镜待更新'
-                                  : '待生成视频'}
-                            </span>
-                          </div>
-                          <p>{shot.description}</p>
-                          <div className="video-prompts">
-                            <section>
-                              <h3>首帧画面提示词</h3>
-                              <p>{shot.imagePrompt}</p>
-                            </section>
-                            <section>
-                              <h3>视频动作与运镜提示词</h3>
-                              <p>{shot.videoPrompt}</p>
-                            </section>
-                          </div>
-                          <div className="video-shot-actions">
-                            <small className="field-hint">
-                              {shot.id} · {shot.camera}
-                            </small>
-                            <button
-                              className={`small-button ${queuedShots.includes(shot.id) ? 'is-queued' : ''}`}
-                              onClick={() => toggleShot(shot.id)}
-                            >
-                              {queuedShots.includes(shot.id)
-                                ? '已加入视频队列'
-                                : '加入视频队列'}
-                            </button>
-                          </div>
-                          {comfyJobs[`${w.id}:${shot.id}`]?.error && (
-                            <p className="workflow-error">
-                              {comfyJobs[`${w.id}:${shot.id}`]!.error}
-                            </p>
+                          {queuedShots.includes(shot.id)
+                            ? '已加入视频队列'
+                            : '加入视频队列'}
+                        </button>
+                      </div>
+                      {comfyJobs[`${w.id}:${shot.id}`]?.error && (
+                        <p className="workflow-error">
+                          {comfyJobs[`${w.id}:${shot.id}`]!.error}
+                        </p>
+                      )}
+                      {!!comfyJobs[`${w.id}:${shot.id}`]?.outputs.length && (
+                        <div className="comfy-output-list">
+                          {comfyJobs[`${w.id}:${shot.id}`]!.outputs.map(
+                            (output) => (
+                              <span
+                                className="badge"
+                                key={`${output.subfolder}/${output.filename}`}
+                              >
+                                {output.filename}
+                              </span>
+                            ),
                           )}
-                          {!!comfyJobs[`${w.id}:${shot.id}`]?.outputs
-                            .length && (
-                            <div className="comfy-output-list">
-                              {comfyJobs[`${w.id}:${shot.id}`]!.outputs.map(
-                                (output) => (
-                                  <span
-                                    className="badge"
-                                    key={`${output.subfolder}/${output.filename}`}
-                                  >
-                                    {output.filename}
-                                  </span>
-                                ),
-                              )}
-                            </div>
-                          )}
-                        </article>
-                      ))
-                    : [],
+                        </div>
+                      )}
+                    </article>
+                  )),
                 )}
               </div>
             )}

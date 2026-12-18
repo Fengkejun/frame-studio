@@ -1,67 +1,47 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import * as api from './api'
-import { applyRun, makeWorkflow, type RunRecord, type Workflow } from './model'
+import { useEffect } from 'react'
+import { useCanvasStore } from '@/stores/useCanvasStore'
+import { useProjectStore } from '@/stores/useProjectStore'
 
+/**
+ * Thin lifecycle wrapper around the Zustand `useCanvasStore`.
+ * Preserves the controller API expected by `App.tsx` and `WorkflowPage.tsx`
+ * while enabling direct store access for future Canvas Ops, Agent, and Wizard views.
+ */
 export function useWorkflow() {
-  const [workflow, setWorkflow] = useState<Workflow | null>(null)
-  const [projects, setProjects] = useState<Workflow[]>([])
-  const [error, setError] = useState('')
-  const [saveState, setSaveState] = useState('正在加载…')
-  const [runs, setRuns] = useState<RunRecord[]>([])
-  const [activeRun, setActiveRun] = useState<RunRecord | null>(null)
-  const [starting, setStarting] = useState(false)
-  const [history, setHistory] = useState<{
-    past: Workflow[]
-    future: Workflow[]
-  }>({ past: [], future: [] })
-  const saveQueue = useRef(Promise.resolve())
-  const latest = useRef<Workflow | null>(null)
-  const applied = useRef(new Set<string>())
+  const workflow = useCanvasStore((s) => s.workflow)
+  const projects = useCanvasStore((s) => s.projects)
+  const error = useCanvasStore((s) => s.error)
+  const saveState = useCanvasStore((s) => s.saveState)
+  const runs = useCanvasStore((s) => s.runs)
+  const activeRun = useCanvasStore((s) => s.activeRun)
+  const starting = useCanvasStore((s) => s.starting)
+  const history = useCanvasStore((s) => s.history)
+
+  const loadInitial = useCanvasStore((s) => s.loadInitial)
+  const setError = useCanvasStore((s) => s.setError)
+  const save = useCanvasStore((s) => s.save)
+  const change = useCanvasStore((s) => s.change)
+  const checkpoint = useCanvasStore((s) => s.checkpoint)
+  const undo = useCanvasStore((s) => s.undo)
+  const selectProject = useCanvasStore((s) => s.selectProject)
+  const loadRuns = useCanvasStore((s) => s.loadRuns)
+  const run = useCanvasStore((s) => s.run)
+  const stop = useCanvasStore((s) => s.stop)
+  const pollActiveRun = useCanvasStore((s) => s.pollActiveRun)
+  const setActiveProject = useProjectStore((s) => s.setActiveProject)
+
   const busy = starting || activeRun?.status === 'running'
   const workflowId = workflow?.id
   const activeId = activeRun?.id
   const activeStatus = activeRun?.status
 
-  const save = useCallback((w: Workflow) => {
-    setSaveState('保存中…')
-    const task = saveQueue.current
-      .catch(() => {})
-      .then(() => api.saveWorkflow(w))
-    saveQueue.current = task
-    return task
-      .then(() => {
-        if (latest.current?.updatedAt === w.updatedAt)
-          setSaveState('已保存到本机')
-        setProjects((items) => [w, ...items.filter((p) => p.id !== w.id)])
-      })
-      .catch((e: unknown) => {
-        setSaveState('保存失败')
-        setError(api.errorMessage(e))
-        throw e
-      })
-  }, [])
+  useEffect(() => {
+    void loadInitial()
+  }, [loadInitial])
 
   useEffect(() => {
-    let disposed = false
-    api
-      .listWorkflows()
-      .then((items) => {
-        if (disposed) return
-        setProjects(items)
-        const w = items[0] ?? makeWorkflow()
-        latest.current = w
-        setWorkflow(w)
-      })
-      .catch((e: unknown) => {
-        if (!disposed) {
-          setError(api.errorMessage(e))
-          setSaveState('加载失败')
-        }
-      })
-    return () => {
-      disposed = true
-    }
-  }, [])
+    setActiveProject(workflowId ?? null)
+  }, [workflowId, setActiveProject])
 
   useEffect(() => {
     if (!workflow) return
@@ -73,125 +53,33 @@ export function useWorkflow() {
 
   useEffect(() => {
     if (!workflowId) return
-    let disposed = false
-    api
-      .listRuns(workflowId)
-      .then((items) => {
-        if (disposed) return
-        setRuns(items)
-        const running = items.find((r) => r.status === 'running')
-        setActiveRun(running ?? null)
-      })
-      .catch((e: unknown) => {
-        if (!disposed) setError(api.errorMessage(e))
-      })
-    return () => {
-      disposed = true
-    }
-  }, [workflowId])
-
-  const change = useCallback(
-    (next: Workflow, record = true) => {
-      if (busy) return
-      const previous = latest.current
-      if (record && previous)
-        setHistory((h) => ({
-          past: [...h.past.slice(-39), previous],
-          future: [],
-        }))
-      const w = { ...next, updatedAt: Date.now() }
-      latest.current = w
-      setWorkflow(w)
-      setSaveState('尚未保存')
-    },
-    [busy],
-  )
+    void loadRuns(workflowId)
+  }, [workflowId, loadRuns])
 
   useEffect(() => {
     if (!activeId || activeStatus !== 'running') return
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
-    async function poll() {
-      try {
-        const run = await api.getRun(activeId!)
-        if (disposed) return
-        setActiveRun(run)
-        setRuns((items) => [run, ...items.filter((r) => r.id !== run.id)])
-        if (run.status !== 'running' && !applied.current.has(run.id)) {
-          applied.current.add(run.id)
-          const current = latest.current
-          if (current?.id === run.workflowId) {
-            const w = { ...applyRun(current, run), updatedAt: Date.now() }
-            latest.current = w
-            setWorkflow(w)
-            setHistory({ past: [], future: [] })
-          }
-        } else if (run.status === 'running')
-          timer = setTimeout(() => {
-            void poll()
-          }, 700)
-      } catch (e) {
-        if (!disposed) {
-          setError(api.errorMessage(e))
-          timer = setTimeout(() => {
-            void poll()
-          }, 2000)
-        }
+    async function tick() {
+      const outcome = await pollActiveRun()
+      if (disposed) return
+      if (outcome === 'running') {
+        timer = setTimeout(() => {
+          void tick()
+        }, 700)
+      } else if (outcome === 'error') {
+        timer = setTimeout(() => {
+          void tick()
+        }, 2000)
       }
     }
-    void poll()
+    void tick()
     return () => {
       disposed = true
       clearTimeout(timer)
     }
-  }, [activeId, activeStatus])
+  }, [activeId, activeStatus, pollActiveRun])
 
-  async function selectProject(w: Workflow) {
-    if (busy) return
-    try {
-      if (latest.current) await save(latest.current)
-      latest.current = w
-      setWorkflow(w)
-      setHistory({ past: [], future: [] })
-      setActiveRun(null)
-      setError('')
-    } catch {
-      /* Keep current unsaved work visible. */
-    }
-  }
-  async function run(target?: string) {
-    if (!latest.current || busy) return
-    setStarting(true)
-    setError('')
-    try {
-      await save(latest.current)
-      const record = await api.startRun(latest.current, target)
-      setActiveRun(record)
-      setRuns((items) => [record, ...items])
-    } catch (e) {
-      setError(api.errorMessage(e))
-    } finally {
-      setStarting(false)
-    }
-  }
-  function undo(redo = false) {
-    if (busy || !workflow) return
-    const stack = redo ? history.future : history.past
-    const next = stack.at(-1)
-    if (!next) return
-    setHistory(
-      redo
-        ? { past: [...history.past, workflow], future: stack.slice(0, -1) }
-        : { past: stack.slice(0, -1), future: [...history.future, workflow] },
-    )
-    change(next, false)
-  }
-  const checkpoint = () => {
-    if (!busy && latest.current) {
-      const w = latest.current
-      setHistory((h) => ({ past: [...h.past.slice(-39), w], future: [] }))
-    }
-  }
   return {
     workflow,
     projects,
@@ -208,14 +96,6 @@ export function useWorkflow() {
     runs,
     activeRun,
     busy,
-    stop: async () => {
-      if (activeRun) {
-        try {
-          await api.cancelRun(activeRun.id)
-        } catch (e) {
-          setError(api.errorMessage(e))
-        }
-      }
-    },
+    stop,
   }
 }

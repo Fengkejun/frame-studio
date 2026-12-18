@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isDesktop } from '@/shared/lib/desktop'
+import type { AssetRecord } from '@/shared/schemas/workflow'
 import {
   parseWorkflow,
   outputSchemas,
@@ -44,6 +45,28 @@ export const saveProvider = (
   clearKey: boolean,
 ): Promise<Provider> =>
   invoke('save_provider', { provider, apiKey: apiKey.trim() || null, clearKey })
+export const saveProviders = (
+  providers: Provider[],
+  apiKey: string,
+  sourceProviderId: string | null,
+): Promise<Provider[]> =>
+  invoke('save_providers', {
+    providersToSave: providers,
+    apiKey: apiKey.trim() || null,
+    sourceProviderId,
+  })
+export const listProviderModels = (
+  kind: Provider['kind'],
+  baseUrl: string,
+  apiKey: string,
+  providerId: string | null,
+): Promise<string[]> =>
+  invoke('list_provider_models', {
+    kind,
+    baseUrl,
+    apiKey: apiKey.trim() || null,
+    providerId,
+  })
 export const removeProvider = (id: string): Promise<void> =>
   invoke('remove_provider', { id })
 export const testProvider = (id: string): Promise<string> =>
@@ -122,8 +145,46 @@ export async function manualArtifact(
   return {
     id: crypto.randomUUID(),
     kind,
-    value: clean,
+    value: clean as Artifact['value'],
     source: 'manual',
     createdAt: Date.now(),
   }
 }
+
+export interface AssetFilter {
+  projectId?: string | null
+  kind?: AssetRecord['kind'] | null
+  category?: AssetRecord['category'] | null
+  favoriteOnly?: boolean
+  minRating?: number
+  query?: string
+}
+
+export const listAssets = (filter?: AssetFilter): Promise<AssetRecord[]> =>
+  isDesktop
+    ? invoke('list_assets', { filter: filter ?? null })
+    : Promise.resolve([])
+
+export const saveAssetBytes = (input: {
+  projectId?: string | null
+  kind: AssetRecord['kind']
+  category: AssetRecord['category']
+  mimeType: string
+  bytes: number[]
+  width?: number | null
+  height?: number | null
+  durationMs?: number | null
+  tags?: string[]
+  metadata?: Record<string, unknown>
+}): Promise<AssetRecord> => invoke('save_asset_bytes', { input })
+
+export const updateAssetMeta = (update: {
+  id: string
+  category?: AssetRecord['category']
+  rating?: number
+  isFavorite?: boolean
+  tags?: string[]
+}): Promise<AssetRecord> => invoke('update_asset_meta', { update })
+
+export const deleteAsset = (id: string): Promise<boolean> =>
+  invoke('delete_asset', { id })

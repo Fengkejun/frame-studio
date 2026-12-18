@@ -1,8 +1,9 @@
-mod comfyui;
+pub mod comfyui;
 mod device;
 mod providers;
-mod storage;
 mod types;
+use crate::assets::AssetStore;
+use crate::db::Store;
 use std::{
     collections::HashMap,
     sync::{
@@ -11,7 +12,6 @@ use std::{
     },
     time::Duration,
 };
-use storage::Store;
 use tauri::Manager;
 pub use types::*;
 
@@ -20,7 +20,8 @@ pub struct ActiveRun {
     cancel: Arc<AtomicBool>,
 }
 pub struct WorkflowState {
-    store: Store,
+    pub store: Store,
+    pub assets: AssetStore,
     active: Mutex<Option<ActiveRun>>,
 }
 
@@ -35,6 +36,7 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&directory)?;
     app.manage(WorkflowState {
         store: Store::open(&directory.join("studio.sqlite"))?,
+        assets: AssetStore::open(directory.join("assets"))?,
         active: Mutex::new(None),
     });
     Ok(())
@@ -84,22 +86,119 @@ pub fn save_provider(
     }
     provider.has_key = previous.is_some_and(|p| p.has_key);
     if clear_key {
-        providers::delete_key(&provider)?;
+        providers::delete_key(&provider, &state.store)?;
         provider.has_key = false;
     }
     if let Some(key) = api_key {
-        providers::save_key(&provider, &key)?;
+        providers::save_key(&provider, &key, &state.store)?;
         provider.has_key = true;
     }
     state.store.save_provider(&provider)?;
     Ok(provider)
 }
 #[tauri::command]
+pub fn save_providers(
+    state: tauri::State<WorkflowState>,
+    mut providers_to_save: Vec<Provider>,
+    api_key: Option<String>,
+    source_provider_id: Option<String>,
+) -> AppResult<Vec<Provider>> {
+    idle(&state)?;
+    if providers_to_save.is_empty() || providers_to_save.len() > 100 {
+        return Err("请选择 1–100 个模型后再保存".into());
+    }
+    let first = providers_to_save.first().ok_or("没有选择模型")?;
+    let kind = first.kind.clone();
+    let base_url = first.base_url.trim_end_matches('/').to_owned();
+    let mut models = std::collections::HashSet::new();
+    for provider in &providers_to_save {
+        providers::validate_provider(provider)?;
+        if provider.kind != kind
+            || provider.base_url.trim_end_matches('/') != base_url
+            || !models.insert(provider.model.clone())
+        {
+            return Err("批量保存的模型必须来自同一服务，且模型 ID 不能重复".into());
+        }
+    }
+    let saved = state.store.providers()?;
+    let source = source_provider_id
+        .as_deref()
+        .map(|id| {
+            saved
+                .iter()
+                .find(|provider| provider.id == id)
+                .ok_or("原模型连接不存在")
+        })
+        .transpose()?;
+    if let Some(source) = source {
+        if source.kind != kind || source.base_url.trim_end_matches('/') != base_url {
+            return Err("原模型连接与当前服务地址不一致，请重新输入 API Key".into());
+        }
+    }
+    let inherited_key = match api_key.as_deref().filter(|key| !key.trim().is_empty()) {
+        Some(key) => Some(key.trim().to_owned()),
+        None => source
+            .map(|provider| providers::key_for(provider, &state.store))
+            .transpose()?
+            .flatten(),
+    };
+    if inherited_key
+        .as_ref()
+        .is_some_and(|key| key.len() > 4096 || key.contains(['\r', '\n']))
+    {
+        return Err("API Key 无效".into());
+    }
+
+    for provider in &mut providers_to_save {
+        let previous = saved.iter().find(|item| item.id == provider.id);
+        if let Some(old) = previous {
+            if old.has_key
+                && old.base_url.trim_end_matches('/') != provider.base_url.trim_end_matches('/')
+                && inherited_key.is_none()
+            {
+                return Err("修改服务地址时请重新输入密钥".into());
+            }
+        }
+        provider.has_key = previous.is_some_and(|item| item.has_key);
+        if let Some(key) = &inherited_key {
+            providers::save_key(provider, key, &state.store)?;
+            provider.has_key = true;
+        }
+        state.store.save_provider(provider)?;
+    }
+    Ok(providers_to_save)
+}
+#[tauri::command]
+pub async fn list_provider_models(
+    state: tauri::State<'_, WorkflowState>,
+    kind: String,
+    base_url: String,
+    api_key: Option<String>,
+    provider_id: Option<String>,
+) -> AppResult<Vec<String>> {
+    let api_key = match api_key.filter(|key| !key.trim().is_empty()) {
+        Some(key) => Some(key),
+        None => match provider_id {
+            Some(id) => {
+                let provider = state.store.provider(&id)?;
+                if provider.kind != kind
+                    || provider.base_url.trim_end_matches('/') != base_url.trim_end_matches('/')
+                {
+                    return Err("当前服务地址已变化，请重新输入 API Key".into());
+                }
+                providers::key_for(&provider, &state.store)?
+            }
+            None => None,
+        },
+    };
+    providers::list_models(&kind, &base_url, api_key).await
+}
+#[tauri::command]
 pub fn remove_provider(state: tauri::State<WorkflowState>, id: String) -> AppResult<()> {
     idle(&state)?;
     let p = state.store.provider(&id)?;
     if p.has_key {
-        providers::delete_key(&p)?;
+        providers::delete_key(&p, &state.store)?;
     }
     state
         .store
@@ -113,7 +212,7 @@ pub async fn test_provider(
     state: tauri::State<'_, WorkflowState>,
     id: String,
 ) -> AppResult<String> {
-    providers::test(&state.store.provider(&id)?).await
+    providers::test(&state.store.provider(&id)?, &state.store).await
 }
 #[tauri::command]
 pub fn scan_device() -> AppResult<device::DeviceInfo> {
@@ -251,16 +350,24 @@ pub fn start_run(
         if selected.kind == NodeKind::Brief && selected.config.text.trim().is_empty() {
             return Err("请填写创作需求".into());
         }
-        if selected.kind != NodeKind::Brief && !workflow.edges.iter().any(|e| &e.target == id) {
+        let requires_text_provider = matches!(
+            selected.kind,
+            NodeKind::Story | NodeKind::Storyboard | NodeKind::Prompt
+        );
+        if requires_text_provider && !workflow.edges.iter().any(|e| &e.target == id) {
             return Err("请连接节点输入".into());
         }
-        if let Some(edge) = workflow.edges.iter().find(|e| &e.target == id) {
+        for edge in workflow.edges.iter().filter(|e| &e.target == id) {
             let parent = workflow
                 .nodes
                 .iter()
                 .find(|n| n.id == edge.source)
                 .ok_or("上游不存在")?;
-            if parent.kind != NodeKind::Brief && (parent.stale || parent.output.is_none()) {
+            let is_static_source = matches!(
+                parent.kind,
+                NodeKind::Brief | NodeKind::Character | NodeKind::Style | NodeKind::Group
+            );
+            if !is_static_source && (parent.stale || parent.output.is_none()) {
                 return Err("请先运行或确认上游节点的最新结果".into());
             }
         }
@@ -270,11 +377,13 @@ pub fn start_run(
     };
     let all_providers = state.store.providers()?;
     let mut used = vec![];
-    for n in workflow
-        .nodes
-        .iter()
-        .filter(|n| selected.contains(&n.id) && n.kind != NodeKind::Brief)
-    {
+    for n in workflow.nodes.iter().filter(|n| {
+        selected.contains(&n.id)
+            && matches!(
+                n.kind,
+                NodeKind::Story | NodeKind::Storyboard | NodeKind::Prompt
+            )
+    }) {
         let provider = all_providers
             .iter()
             .find(|p| p.id == n.config.provider_id)
@@ -377,27 +486,77 @@ async fn execute(
             .clone();
         run.nodes[index].status = "running".into();
         state.store.save_run(run)?;
-        let value = if node.kind == NodeKind::Brief {
-            serde_json::json!({"text":node.config.text})
-        } else {
-            let edge = run
-                .snapshot
-                .edges
-                .iter()
-                .find(|e| e.target == node.id)
-                .ok_or("缺少输入")?;
-            let input = values.get(&edge.source).ok_or("上游结果不可用")?;
-            let provider = run
-                .providers
-                .iter()
-                .find(|p| p.id == node.config.provider_id)
-                .ok_or("模型配置不存在")?;
-            tokio::select! {
-                result=providers::generate(provider,&node,input)=>result?,
-                ()=cancelled(cancel.clone())=> {
-                    run.nodes[index].status="cancelled".into();
-                    run.nodes[index].message="已停止等待与后续调度；服务端可能仍在生成或计费".into();
-                    run.status="cancelled".into();return Ok(());
+        let value = match node.kind {
+            NodeKind::Brief => serde_json::json!({"text": node.config.text}),
+            NodeKind::Character => serde_json::json!({
+                "characterId": node.config.character_id.clone().unwrap_or_default(),
+                "characterStateId": node.config.character_state_id.clone(),
+                "label": node.label,
+                "text": node.config.text
+            }),
+            NodeKind::Style => serde_json::json!({
+                "skillIds": node.config.skill_ids,
+                "extra": node.config.extra,
+                "label": node.label
+            }),
+            NodeKind::Group => serde_json::json!({}),
+            NodeKind::ImageGen | NodeKind::VideoGen | NodeKind::AudioGen | NodeKind::Director3d => {
+                if let Some(existing) = node.output.as_ref() {
+                    existing.value.clone()
+                } else {
+                    serde_json::json!({"assetIds": []})
+                }
+            }
+            NodeKind::Story | NodeKind::Storyboard | NodeKind::Prompt => {
+                let incoming: Vec<_> = run
+                    .snapshot
+                    .edges
+                    .iter()
+                    .filter(|e| e.target == node.id)
+                    .collect();
+                if incoming.is_empty() {
+                    return Err("缺少输入".into());
+                }
+                let bundled_input = if incoming.len() == 1 {
+                    values
+                        .get(&incoming[0].source)
+                        .ok_or("上游结果不可用")?
+                        .clone()
+                } else {
+                    let mut map = serde_json::Map::new();
+                    let mut extra_inputs = Vec::new();
+                    for edge in &incoming {
+                        let upstream = values.get(&edge.source).ok_or("上游结果不可用")?.clone();
+                        let key = edge
+                            .target_handle
+                            .clone()
+                            .unwrap_or_else(|| "input".to_string());
+                        if key == "char_refs" || key == "style_in" {
+                            extra_inputs.push(serde_json::json!({
+                                "port": key,
+                                "value": upstream
+                            }));
+                        } else {
+                            map.insert(key, upstream);
+                        }
+                    }
+                    if !extra_inputs.is_empty() {
+                        map.insert("contextRefs".into(), serde_json::Value::Array(extra_inputs));
+                    }
+                    serde_json::Value::Object(map)
+                };
+                let provider = run
+                    .providers
+                    .iter()
+                    .find(|p| p.id == node.config.provider_id)
+                    .ok_or("模型配置不存在")?;
+                tokio::select! {
+                    result=providers::generate(provider,&node,&bundled_input,&state.store)=>result?,
+                    ()=cancelled(cancel.clone())=> {
+                        run.nodes[index].status="cancelled".into();
+                        run.nodes[index].message="已停止等待与后续调度；服务端可能仍在生成或计费".into();
+                        run.status="cancelled".into();return Ok(());
+                    }
                 }
             }
         };

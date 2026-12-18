@@ -52,6 +52,13 @@ test('ComfyUI local connection is exposed without claiming media generation is r
   await expect(page.getByLabel('本地 API 地址')).toHaveValue(
     'http://127.0.0.1:8188',
   )
+  await expect(page.getByLabel('API 根地址')).toHaveValue(
+    'http://localhost:11434/api',
+  )
+  await expect(
+    page.getByRole('button', { name: '获取模型列表' }),
+  ).toBeDisabled()
+  await expect(page.getByText(/输入 API Key 获取模型列表/)).toBeVisible()
   await expect(
     page.getByRole('button', { name: '测试本地服务' }),
   ).toBeDisabled()

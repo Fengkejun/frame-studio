@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { isDesktop } from '@/shared/lib/desktop'
 import {
   catalog,
+  getStoryboardShots,
   type Artifact,
   type Provider,
   type WorkflowNode,
@@ -190,17 +191,24 @@ export function NodeInspector({
         )}
         {value && !editing && (
           <div className="output-preview">
-            {'title' in value ? (
+            {'title' in value &&
+            typeof value.title === 'string' &&
+            'content' in value &&
+            typeof value.content === 'string' ? (
               <>
                 <strong>{value.title}</strong>
-                <p>{value.logline}</p>
+                <p>{typeof value.logline === 'string' ? value.logline : ''}</p>
                 <p className="preserve-lines">{value.content}</p>
-                <small>{value.characters.join(' / ')}</small>
+                <small>
+                  {Array.isArray(value.characters)
+                    ? value.characters.join(' / ')
+                    : ''}
+                </small>
               </>
-            ) : 'shots' in value ? (
+            ) : getStoryboardShots(node).length > 0 ? (
               <>
-                <strong>{value.shots.length} 个镜头</strong>
-                {value.shots.map((shot) => (
+                <strong>{getStoryboardShots(node).length} 个镜头</strong>
+                {getStoryboardShots(node).map((shot) => (
                   <div className="shot-preview" key={shot.id}>
                     <span>
                       {shot.id} · {shot.duration}s
@@ -211,8 +219,12 @@ export function NodeInspector({
                   </div>
                 ))}
               </>
-            ) : (
+            ) : 'text' in value && typeof value.text === 'string' ? (
               <p className="preserve-lines">{value.text}</p>
+            ) : (
+              <pre className="preserve-lines">
+                {JSON.stringify(value, null, 2)}
+              </pre>
             )}
           </div>
         )}

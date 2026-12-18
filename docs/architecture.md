@@ -14,7 +14,7 @@
 - 使用系统原生标题栏；不开放自定义窗口控制权限。
 - 生产页面不允许任意远程脚本、远程连接和内嵌页面。开发模式单独允许固定 Vite 地址与热更新 WebSocket。
 - 只有主题偏好使用 localStorage，存储不可用时仍能使用当前会话。
-- 模型密钥不能放入 `VITE_*`、前端源代码、localStorage 或普通项目 JSON；当前由 Rust 通过系统凭据库读写。
+- 模型密钥不能放入 `VITE_*`、前端源代码、localStorage 或普通项目 JSON；由 Rust 原生层保存。Windows 优先使用系统凭据管理器，凭据管理器不可用时以当前用户 DPAPI 加密后保存在本地 SQLite；其他系统使用原生凭据库。
 
 ## 工作流第一阶段（已实现）
 
@@ -22,7 +22,7 @@
 
 工作流数据在 TypeScript 与 Rust 两侧都做边界校验：节点数量、连线类型、环路、输入大小、镜头 ID、镜头数量和总时长都会在执行前检查。浏览器预览使用 localStorage 保存图结构，但不会伪造原生运行成功；桌面端使用应用数据目录中的 SQLite 保存项目和运行快照。
 
-模型连接目前支持 Ollama 本地 API 和 OpenAI Chat Completions 兼容文本服务。API Key 通过 Rust 原生层写入系统凭据库，工作流 JSON 只保存连接 ID，不保存密钥。服务地址要求云端 HTTPS，本机服务才允许 HTTP；响应大小和请求超时有上限，提交结果无法确认时不会自动重复请求。
+模型连接目前支持 Ollama 本地 API 和 OpenAI Chat Completions 兼容文本服务。用户可通过 Ollama `/api/tags` 或兼容服务 `/models` 获取可用模型清单，并批量选择保存；每个模型作为独立连接供节点选择。API Key 通过 Rust 原生层写入系统凭据库，工作流 JSON 只保存连接 ID，不保存密钥。服务地址要求云端 HTTPS，本机服务才允许 HTTP；响应大小和请求超时有上限，提交结果无法确认时不会自动重复请求。
 
 ComfyUI 目前提供本机地址配置和 `system_stats` 连通性检测，并支持粘贴 API Format JSON 模板。逐镜头任务用 `{{prompt}}` 和可选的 `{{negative_prompt}}` 替换模板文本，提交至本地 `/prompt`，并通过 `/history/{prompt_id}` 查询状态。只允许回环 HTTP 地址、禁止重定向，工作流模板限制为 2 MB，任务响应限制为 2 MB。生成结果会显示 ComfyUI 输出文件名；素材自动下载、版本管理和成片合成尚未实现。
 

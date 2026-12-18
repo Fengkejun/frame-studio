@@ -78,7 +78,10 @@ export function WorkspacePage({
             <span className="feature-symbol">1</span>
             <div>
               <h3>连接文本模型</h3>
-              <p>添加 Ollama 或兼容 OpenAI 的模型，供编剧和分镜节点调用。</p>
+              <p>
+                添加 Ollama 或兼容 OpenAI 的模型服务；可用 API Key
+                获取模型列表并批量保存需要的模型。
+              </p>
             </div>
             <span className="coming-label">开始设置 →</span>
           </button>

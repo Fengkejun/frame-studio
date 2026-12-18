@@ -3,6 +3,10 @@ import { isDesktop } from '@/shared/lib/desktop'
 import * as api from './api'
 import type { Provider } from './model'
 
+function normalizeBaseUrl(url: string) {
+  return url.replace(/\/+$/, '')
+}
+
 function blank(): Provider {
   return {
     id: crypto.randomUUID(),
@@ -28,6 +32,9 @@ export function ConnectionsPage({
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [deleting, setDeleting] = useState(false)
+  const [availableModels, setAvailableModels] = useState<string[]>([])
+  const [selectedModels, setSelectedModels] = useState<string[]>([])
+  const [modelsPending, setModelsPending] = useState(false)
   const [comfyUrl, setComfyUrl] = useState('http://127.0.0.1:8188')
   const [comfyWorkflow, setComfyWorkflow] = useState('')
   const [comfyPending, setComfyPending] = useState(false)
@@ -51,7 +58,7 @@ export function ConnectionsPage({
       })
       .catch((e: unknown) => setComfyError(api.errorMessage(e)))
   }, [])
-  const locked = !isDesktop || pending || busy
+  const locked = !isDesktop || pending || busy || modelsPending
   const exists = providers.some((p) => p.id === form.id)
   function edit(p: Provider) {
     setForm(p)
@@ -60,6 +67,8 @@ export function ConnectionsPage({
     setMessage('')
     setError('')
     setDeleting(false)
+    setAvailableModels([])
+    setSelectedModels([])
   }
   async function save() {
     setPending(true)
@@ -76,6 +85,107 @@ export function ConnectionsPage({
       setClearKey(false)
       onChanged()
       setMessage('连接已保存。可测试连接，再到画布为 Agent 选择模型。')
+    } catch (e) {
+      setError(api.errorMessage(e))
+    } finally {
+      setPending(false)
+    }
+  }
+  async function loadModels() {
+    setModelsPending(true)
+    setError('')
+    setMessage('')
+    try {
+      const savedProvider = providers.find(
+        (provider) => provider.id === form.id,
+      )
+      const providerId =
+        savedProvider &&
+        savedProvider.kind === form.kind &&
+        normalizeBaseUrl(savedProvider.baseUrl) ===
+          normalizeBaseUrl(form.baseUrl)
+          ? savedProvider.id
+          : null
+      const models = await api.listProviderModels(
+        form.kind,
+        form.baseUrl,
+        key,
+        providerId,
+      )
+      setAvailableModels(models)
+      const currentSelection = models.includes(form.model) ? [form.model] : []
+      setSelectedModels(currentSelection)
+      setMessage(
+        `已获取 ${models.length} 个模型。勾选要保存到连接列表中的模型。`,
+      )
+    } catch (e) {
+      setError(api.errorMessage(e))
+      setAvailableModels([])
+      setSelectedModels([])
+    } finally {
+      setModelsPending(false)
+    }
+  }
+  function toggleModel(model: string) {
+    const next = selectedModels.includes(model)
+      ? selectedModels.filter((item) => item !== model)
+      : [...selectedModels, model]
+    setSelectedModels(next)
+    if (next.length) setForm((current) => ({ ...current, model: next[0]! }))
+  }
+  async function saveSelectedModels() {
+    if (!selectedModels.length) return
+    if (selectedModels.length > 100) {
+      setError('一次最多保存 100 个模型')
+      return
+    }
+    if (clearKey) {
+      setError('批量保存模型时不能同时移除密钥，请先取消移除密钥选项。')
+      return
+    }
+    setPending(true)
+    setError('')
+    setMessage('')
+    try {
+      const savedByModel = new Map(
+        providers
+          .filter(
+            (provider) =>
+              provider.kind === form.kind &&
+              normalizeBaseUrl(provider.baseUrl) ===
+                normalizeBaseUrl(form.baseUrl),
+          )
+          .map((provider) => [provider.model, provider]),
+      )
+      const selected = selectedModels.map((model) => {
+        const existing = savedByModel.get(model)
+        return {
+          ...form,
+          id: existing?.id ?? crypto.randomUUID(),
+          name:
+            selectedModels.length === 1
+              ? form.name
+              : `${form.name} · ${model}`.slice(0, 200),
+          model,
+          hasKey: existing?.hasKey ?? false,
+        }
+      })
+      const saved = await api.saveProviders(
+        selected,
+        key,
+        exists ? form.id : null,
+      )
+      setProviders((items) => {
+        const next = new Map(items.map((provider) => [provider.id, provider]))
+        saved.forEach((provider) => next.set(provider.id, provider))
+        return [...next.values()]
+      })
+      setForm(saved[0]!)
+      setKey('')
+      setClearKey(false)
+      setSelectedModels([])
+      onChanged()
+      setMessage(`已保存 ${saved.length} 个模型连接，可在画布节点中选择。`)
     } catch (e) {
       setError(api.errorMessage(e))
     } finally {
@@ -166,8 +276,9 @@ export function ConnectionsPage({
       <p className="eyebrow">MODEL CONNECTIONS</p>
       <h1>让每位 Agent 找到合适的模型。</h1>
       <p className="section-description">
-        连接本机 Ollama 或兼容 OpenAI Chat Completions 的文本服务。模型 ID
-        按服务商提供的名称填写。
+        连接本机 Ollama 或兼容 OpenAI Chat Completions 的文本服务。输入 API Key
+        获取模型列表，勾选需要的模型后可一次保存多个连接；也支持手动填写模型
+        ID。
       </p>
       {!isDesktop && (
         <p className="workflow-notice">
@@ -222,7 +333,7 @@ export function ConnectionsPage({
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              void save()
+              void (selectedModels.length ? saveSelectedModels() : save())
             }}
           >
             <fieldset disabled={locked} className="plain-fieldset">
@@ -240,16 +351,19 @@ export function ConnectionsPage({
                 接入方式
                 <select
                   value={form.kind}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const kind = e.target.value as Provider['kind']
                     setForm({
                       ...form,
-                      kind: e.target.value as Provider['kind'],
+                      kind,
                       baseUrl:
-                        e.target.value === 'ollama'
+                        kind === 'ollama'
                           ? 'http://localhost:11434/api'
                           : 'https://api.openai.com/v1',
                     })
-                  }
+                    setAvailableModels([])
+                    setSelectedModels([])
+                  }}
                 >
                   <option value="ollama">Ollama 本地服务</option>
                   <option value="openai">OpenAI 兼容接口</option>
@@ -261,9 +375,11 @@ export function ConnectionsPage({
                   value={form.baseUrl}
                   type="url"
                   required
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setForm({ ...form, baseUrl: e.target.value })
-                  }
+                    setAvailableModels([])
+                    setSelectedModels([])
+                  }}
                 />
                 <small>
                   {form.kind === 'ollama'
@@ -284,7 +400,7 @@ export function ConnectionsPage({
               <label className="field">
                 API Key{' '}
                 <span className="muted">
-                  {form.hasKey ? '· 已存入系统凭据库' : '· 本地服务可留空'}
+                  {form.hasKey ? '· 已安全保存' : '· 本地服务可留空'}
                 </span>
                 <input
                   value={key}
@@ -295,7 +411,11 @@ export function ConnectionsPage({
                   placeholder={
                     form.hasKey ? '留空保留原密钥' : '输入服务商提供的密钥'
                   }
-                  onChange={(e) => setKey(e.target.value)}
+                  onChange={(e) => {
+                    setKey(e.target.value)
+                    setAvailableModels([])
+                    setSelectedModels([])
+                  }}
                 />
               </label>
               {form.hasKey && (
@@ -309,11 +429,89 @@ export function ConnectionsPage({
                 </label>
               )}
               <p className="field-hint">
-                密钥只存入系统凭据库，不会随工作流导出。连接测试读取模型列表，不发起生成。
+                API Key 优先保存在系统凭据库；Windows 凭据库不可用时，会使用当前
+                Windows
+                账户加密后保存到本地数据库。密钥不会明文落盘，也不会随工作流导出。获取模型列表和连接测试不会发起生成请求。
               </p>
               <div className="form-actions">
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={!form.baseUrl.trim() || modelsPending}
+                  onClick={() => void loadModels()}
+                >
+                  {modelsPending ? '获取中…' : '获取模型列表'}
+                </button>
+              </div>
+              {availableModels.length > 0 && (
+                <section className="model-picker" aria-label="可用模型列表">
+                  <div className="panel-heading">
+                    <div>
+                      <h3>可用模型</h3>
+                      <small>
+                        勾选需要保存的模型。已选 {selectedModels.length} / 最多
+                        100 个
+                      </small>
+                    </div>
+                    <div className="form-actions">
+                      <button
+                        className="text-button"
+                        type="button"
+                        onClick={() => {
+                          const selected = availableModels.slice(0, 100)
+                          setSelectedModels(selected)
+                          if (selected.length)
+                            setForm((current) => ({
+                              ...current,
+                              model: selected[0]!,
+                            }))
+                          if (availableModels.length > 100)
+                            setError('单次最多选择 100 个模型，已选前 100 个。')
+                        }}
+                      >
+                        全选（最多 100）
+                      </button>
+                      <button
+                        className="text-button"
+                        type="button"
+                        onClick={() => setSelectedModels([])}
+                      >
+                        清空
+                      </button>
+                    </div>
+                  </div>
+                  <div className="model-picker-list">
+                    {availableModels.map((model) => (
+                      <label className="model-picker-item" key={model}>
+                        <input
+                          type="checkbox"
+                          checked={selectedModels.includes(model)}
+                          onChange={() => toggleModel(model)}
+                          disabled={
+                            !selectedModels.includes(model) &&
+                            selectedModels.length >= 100
+                          }
+                        />
+                        <span>{model}</span>
+                        {providers.some(
+                          (provider) =>
+                            provider.kind === form.kind &&
+                            normalizeBaseUrl(provider.baseUrl) ===
+                              normalizeBaseUrl(form.baseUrl) &&
+                            provider.model === model,
+                        ) && <small>已在连接列表</small>}
+                      </label>
+                    ))}
+                  </div>
+                </section>
+              )}
+              <div className="form-actions">
                 <button className="button primary" type="submit">
-                  {pending ? '处理中…' : '保存连接'}
+                  {pending
+                    ? '处理中…'
+                    : selectedModels.length
+                      ? `保存所选模型（${selectedModels.length}）`
+                      : '保存连接'}
                 </button>
                 <button
                   className="button secondary"

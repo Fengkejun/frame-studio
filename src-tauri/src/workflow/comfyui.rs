@@ -2,7 +2,8 @@ use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use super::{storage::Store, AppResult};
+use super::AppResult;
+use crate::db::Store;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

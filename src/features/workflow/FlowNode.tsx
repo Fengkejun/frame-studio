@@ -12,20 +12,28 @@ export type CanvasNode = Node<
 >
 export function FlowNode({ data, selected }: NodeProps<CanvasNode>) {
   const { node, status, providerName } = data
+  const spec = catalog[node.kind]
   return (
     <div
       className={`agent-node ${selected ? 'is-selected' : ''} ${status === 'running' ? 'is-running' : ''}`}
     >
-      {node.kind !== 'brief' && (
+      {spec.inputs.map((port, idx) => (
         <Handle
+          key={port.id}
           type="target"
           position={Position.Left}
-          id="input"
-          aria-label={`${node.label}输入`}
+          id={port.id}
+          title={`${port.label} (${port.dataType})`}
+          style={
+            spec.inputs.length > 1
+              ? { top: `${((idx + 1) / (spec.inputs.length + 1)) * 100}%` }
+              : undefined
+          }
+          aria-label={`${node.label}${port.label}输入`}
         />
-      )}
+      ))}
       <div className="agent-node-top">
-        <span className="node-mark">{catalog[node.kind].mark}</span>
+        <span className="node-mark">{spec.mark}</span>
         <span className={`node-status ${status === 'failed' ? 'danger' : ''}`}>
           {status
             ? statusLabels[status]
@@ -36,8 +44,8 @@ export function FlowNode({ data, selected }: NodeProps<CanvasNode>) {
                 : '待配置'}
         </span>
       </div>
-      <h3>{node.label || catalog[node.kind].title}</h3>
-      <p className="node-subtitle">{catalog[node.kind].subtitle}</p>
+      <h3>{node.label || spec.title}</h3>
+      <p className="node-subtitle">{spec.subtitle}</p>
       <div className="node-preview">{outputSummary(node)}</div>
       <div className="node-provider">
         <span className="status-dot" />
@@ -45,12 +53,21 @@ export function FlowNode({ data, selected }: NodeProps<CanvasNode>) {
           ? '手动输入 · 创作起点'
           : providerName || '尚未选择模型'}
       </div>
-      <Handle
-        type="source"
-        position={Position.Right}
-        id="output"
-        aria-label={`${node.label}输出`}
-      />
+      {spec.outputs.map((port, idx) => (
+        <Handle
+          key={port.id}
+          type="source"
+          position={Position.Right}
+          id={port.id}
+          title={`${port.label} (${port.dataType})`}
+          style={
+            spec.outputs.length > 1
+              ? { top: `${((idx + 1) / (spec.outputs.length + 1)) * 100}%` }
+              : undefined
+          }
+          aria-label={`${node.label}${port.label}输出`}
+        />
+      ))}
     </div>
   )
 }

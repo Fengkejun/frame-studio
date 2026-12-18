@@ -695,6 +695,55 @@
 .connection-item.selected {
   background: var(--hover);
 }
+.model-picker {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.model-picker .panel-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.model-picker .panel-heading h3 {
+  font-size: 12px;
+  margin: 0 0 4px;
+}
+.model-picker .panel-heading small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.model-picker .form-actions {
+  gap: 10px;
+  margin: 0;
+}
+.model-picker-list {
+  display: grid;
+  gap: 3px;
+  max-height: 260px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.model-picker-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 4px;
+  border-radius: 4px;
+}
+.model-picker-item:hover {
+  background: var(--hover);
+}
+.model-picker-item span {
+  overflow-wrap: anywhere;
+}
+.model-picker-item small {
+  color: var(--muted);
+  font-size: 9px;
+}
 .connection-item strong,
 .connection-item small {
   display: block;
