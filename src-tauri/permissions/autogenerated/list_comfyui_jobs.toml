@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-comfyui-jobs"
+description = "Enables the list_comfyui_jobs command without any pre-configured scope."
+commands.allow = ["list_comfyui_jobs"]
+
+[[permission]]
+identifier = "deny-list-comfyui-jobs"
+description = "Denies the list_comfyui_jobs command without any pre-configured scope."
+commands.deny = ["list_comfyui_jobs"]

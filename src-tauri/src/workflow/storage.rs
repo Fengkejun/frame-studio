@@ -13,7 +13,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS workflows(id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY, json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, json TEXT NOT NULL, started_at INTEGER NOT NULL);
-            PRAGMA user_version=1;").map_err(|e| e.to_string())?;
+            CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS comfy_jobs(prompt_id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, shot_id TEXT NOT NULL, json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS comfy_jobs_workflow_updated ON comfy_jobs(workflow_id, updated_at DESC);
+            PRAGMA user_version=3;").map_err(|e| e.to_string())?;
         let store = Self(Mutex::new(c));
         // A text request has no pollable provider task ID. Never resubmit after a crash.
         for mut run in store.runs(None)? {
@@ -35,6 +38,23 @@ impl Store {
     }
     pub fn db(&self) -> AppResult<MutexGuard<'_, Connection>> {
         self.0.lock().map_err(|_| "数据库锁不可用".into())
+    }
+    pub fn save_setting(&self, key: &str, value: &str) -> AppResult<()> {
+        self.db()?
+            .execute(
+                "INSERT INTO settings(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, value],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    pub fn setting(&self, key: &str) -> AppResult<Option<String>> {
+        self.db()?
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|e| e.to_string())
     }
     pub fn workflows(&self) -> AppResult<Vec<Workflow>> {
         let c = self.db()?;
@@ -76,6 +96,58 @@ impl Store {
     pub fn save_provider(&self, p: &Provider) -> AppResult<()> {
         self.db()?.execute("INSERT INTO providers VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET json=excluded.json", params![p.id, serde_json::to_string(p).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
         Ok(())
+    }
+    pub fn save_comfy_job(
+        &self,
+        workflow_id: &str,
+        shot_id: &str,
+        job: &super::comfyui::ComfyJob,
+    ) -> AppResult<()> {
+        self.db()?.execute(
+            "INSERT INTO comfy_jobs(prompt_id,workflow_id,shot_id,json,updated_at) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(prompt_id) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at",
+            params![job.prompt_id, workflow_id, shot_id, serde_json::to_string(job).map_err(|e| e.to_string())?, now() as i64],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    pub fn comfy_jobs(&self, workflow_id: &str) -> AppResult<Vec<super::comfyui::ComfyJobRecord>> {
+        let c = self.db()?;
+        let mut s = c.prepare("SELECT workflow_id,shot_id,json FROM comfy_jobs WHERE workflow_id=?1 ORDER BY updated_at DESC").map_err(|e| e.to_string())?;
+        let rows = s
+            .query_map([workflow_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.map(|row| {
+            let (workflow_id, shot_id, json) = row.map_err(|e| e.to_string())?;
+            let job = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            Ok(super::comfyui::ComfyJobRecord {
+                workflow_id,
+                shot_id,
+                job,
+            })
+        })
+        .collect()
+    }
+    pub fn comfy_job(
+        &self,
+        prompt_id: &str,
+    ) -> AppResult<(String, String, super::comfyui::ComfyJob)> {
+        let row: Option<(String, String, String)> = self
+            .db()?
+            .query_row(
+                "SELECT workflow_id,shot_id,json FROM comfy_jobs WHERE prompt_id=?1",
+                [prompt_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let (workflow_id, shot_id, json) = row.ok_or("没有找到此 ComfyUI 任务")?;
+        let job = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        Ok((workflow_id, shot_id, job))
     }
     pub fn save_run(&self, r: &RunRecord) -> AppResult<()> {
         self.db()?.execute("INSERT INTO runs VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET json=excluded.json",params![r.id,r.workflow_id,serde_json::to_string(r).map_err(|e|e.to_string())?,r.started_at]).map_err(|e|e.to_string())?;

@@ -1,3 +1,5 @@
+mod comfyui;
+mod device;
 mod providers;
 mod storage;
 mod types;
@@ -114,6 +116,86 @@ pub async fn test_provider(
     providers::test(&state.store.provider(&id)?).await
 }
 #[tauri::command]
+pub fn scan_device() -> AppResult<device::DeviceInfo> {
+    device::scan()
+}
+#[tauri::command]
+pub fn get_comfyui_config(state: tauri::State<WorkflowState>) -> AppResult<comfyui::ComfyUiConfig> {
+    comfyui::load(&state.store)
+}
+#[tauri::command]
+pub fn save_comfyui_config(
+    state: tauri::State<WorkflowState>,
+    config: comfyui::ComfyUiConfig,
+) -> AppResult<()> {
+    idle(&state)?;
+    comfyui::save(&state.store, &config)
+}
+#[tauri::command]
+pub async fn test_comfyui_connection(state: tauri::State<'_, WorkflowState>) -> AppResult<String> {
+    comfyui::test(&comfyui::load(&state.store)?).await
+}
+#[tauri::command]
+pub async fn queue_comfyui_job(
+    state: tauri::State<'_, WorkflowState>,
+    workflow_json: String,
+    prompt: String,
+    negative_prompt: String,
+    workflow_id: String,
+    shot_id: String,
+) -> AppResult<comfyui::ComfyJob> {
+    let workflow = state
+        .store
+        .workflows()?
+        .into_iter()
+        .find(|workflow| workflow.id == workflow_id)
+        .ok_or("工作流不存在，请先保存工作流")?;
+    let shot_exists = workflow.nodes.iter().any(|node| {
+        node.kind == NodeKind::Storyboard
+            && node.output.as_ref().is_some_and(|output| {
+                output
+                    .value
+                    .get("shots")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|shots| {
+                        shots.iter().any(|shot| {
+                            shot.get("id").and_then(serde_json::Value::as_str)
+                                == Some(shot_id.as_str())
+                        })
+                    })
+            })
+    });
+    if !shot_exists {
+        return Err("镜头不属于当前已保存的工作流分镜".into());
+    }
+    let config = comfyui::load(&state.store)?;
+    comfyui::queue(
+        &state.store,
+        &config,
+        &workflow_json,
+        &prompt,
+        &negative_prompt,
+        &workflow_id,
+        &shot_id,
+    )
+    .await
+}
+#[tauri::command]
+pub fn list_comfyui_jobs(
+    state: tauri::State<WorkflowState>,
+    workflow_id: String,
+) -> AppResult<Vec<comfyui::ComfyJobRecord>> {
+    state.store.comfy_jobs(&workflow_id)
+}
+#[tauri::command]
+pub async fn get_comfyui_job(
+    state: tauri::State<'_, WorkflowState>,
+    prompt_id: String,
+) -> AppResult<comfyui::ComfyJob> {
+    let config = comfyui::load(&state.store)?;
+    comfyui::get_job(&state.store, &config, &prompt_id).await
+}
+#[tauri::command]
 pub fn list_runs(
     state: tauri::State<WorkflowState>,
     workflow_id: String,
@@ -161,7 +243,11 @@ pub fn start_run(
         if !order.contains(id) {
             return Err("节点不存在".into());
         }
-        let selected = workflow.nodes.iter().find(|n| &n.id == id).ok_or("节点不存在")?;
+        let selected = workflow
+            .nodes
+            .iter()
+            .find(|n| &n.id == id)
+            .ok_or("节点不存在")?;
         if selected.kind == NodeKind::Brief && selected.config.text.trim().is_empty() {
             return Err("请填写创作需求".into());
         }

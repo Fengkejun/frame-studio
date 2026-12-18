@@ -28,12 +28,77 @@ import {
   type NodeKind,
   type Provider,
 } from './model'
+import * as api from './api'
 import { errorMessage, listProviders } from './api'
 import type { useWorkflow } from './useWorkflow'
 import './workflow.css'
 
 const nodeTypes = { agent: FlowNode }
 type Controller = ReturnType<typeof useWorkflow>
+type Shot = import('./model').Shot
+
+function csvCell(value: string | number) {
+  return `"${String(value).replaceAll('"', '""')}"`
+}
+
+function exportShotList(name: string, shots: Shot[]) {
+  const rows = [
+    [
+      '镜头 ID',
+      '时长（秒）',
+      '镜头标题',
+      '画面描述',
+      '景别与运镜',
+      '首帧提示词',
+      '视频动作提示词',
+      '对白',
+    ],
+    ...shots.map((shot) => [
+      shot.id,
+      shot.duration,
+      shot.title,
+      shot.description,
+      shot.camera,
+      shot.imagePrompt,
+      shot.videoPrompt,
+      shot.dialogue,
+    ]),
+  ]
+  const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}`
+  const url = URL.createObjectURL(
+    new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+  )
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `${name.replace(/[<>:"/\\|?*]/g, '-')}-镜头制作清单.csv`
+  anchor.click()
+  setTimeout(() => URL.revokeObjectURL(url), 2000)
+}
+
+function layoutNodes(workflow: import('./model').Workflow) {
+  const levels = new Map(workflow.nodes.map((node) => [node.id, 0]))
+  for (let pass = 0; pass < workflow.nodes.length; pass++) {
+    let changed = false
+    for (const edge of workflow.edges) {
+      const next = (levels.get(edge.source) ?? 0) + 1
+      if ((levels.get(edge.target) ?? 0) < next) {
+        levels.set(edge.target, next)
+        changed = true
+      }
+    }
+    if (!changed) break
+  }
+  const rows = new Map<number, number>()
+  return {
+    ...workflow,
+    nodes: workflow.nodes.map((node) => {
+      const level = levels.get(node.id) ?? 0
+      const row = rows.get(level) ?? 0
+      rows.set(level, row + 1)
+      return { ...node, position: { x: 80 + level * 340, y: 110 + row * 250 } }
+    }),
+  }
+}
 export function WorkflowPage(props: {
   controller: Controller
   onModels: () => void
@@ -55,11 +120,16 @@ function WorkflowEditor({
   modelsRevision: number
 }) {
   const { workflow: w, busy } = c
+  const comfyWorkflowId = w?.id
   const [providers, setProviders] = useState<Provider[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const [selectedEdges, setSelectedEdges] = useState<string[]>([])
-  const [tab, setTab] = useState<'shots' | 'runs'>('shots')
+  const [tab, setTab] = useState<'shots' | 'video' | 'runs'>('shots')
+  const [queuedShots, setQueuedShots] = useState<string[]>([])
+  const [comfyJobs, setComfyJobs] = useState<Record<string, api.ComfyJob>>({})
+  const [submittingShots, setSubmittingShots] = useState(false)
   const [confirmRun, setConfirmRun] = useState<{ target?: string } | null>(null)
+  const reportError = c.setError
   const importInput = useRef<HTMLInputElement>(null)
   const { screenToFlowPosition, fitView } = useReactFlow<CanvasNode>()
   useEffect(() => {
@@ -73,6 +143,55 @@ function WorkflowEditor({
       alive = false
     }
   }, [modelsRevision])
+  useEffect(() => {
+    if (!comfyWorkflowId) return
+    let disposed = false
+    if (!isDesktop) return
+    void api
+      .listComfyUiJobs(comfyWorkflowId)
+      .then((records) => {
+        if (disposed) return
+        setComfyJobs((current) => ({
+          ...current,
+          ...Object.fromEntries(
+            records.map(({ shotId, job }) => [
+              `${comfyWorkflowId}:${shotId}`,
+              job,
+            ]),
+          ),
+        }))
+      })
+      .catch((error) => {
+        if (!disposed) reportError(api.errorMessage(error))
+      })
+    return () => {
+      disposed = true
+    }
+  }, [comfyWorkflowId, reportError])
+  useEffect(() => {
+    let disposed = false
+    const pending = Object.entries(comfyJobs).filter(
+      ([, job]) => job.status === 'queued' || job.status === 'running',
+    )
+    if (!pending.length) return
+    const timer = setTimeout(() => {
+      void Promise.all(
+        pending.map(async ([jobKey, job]) => {
+          try {
+            const updated = await api.getComfyUiJob(job.promptId)
+            if (!disposed)
+              setComfyJobs((current) => ({ ...current, [jobKey]: updated }))
+          } catch (error) {
+            if (!disposed) reportError(api.errorMessage(error))
+          }
+        }),
+      )
+    }, 1500)
+    return () => {
+      disposed = true
+      clearTimeout(timer)
+    }
+  }, [comfyJobs, reportError])
   const focused = w?.nodes.find((n) => n.id === selected[0]) ?? w?.nodes[0]
   const canvasNodes = useMemo<CanvasNode[]>(
     () =>
@@ -250,8 +369,66 @@ function WorkflowEditor({
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 2000)
   }
+  function autoLayout() {
+    if (busy || !w) return
+    c.change(layoutNodes(w))
+    setSelected([])
+    requestAnimationFrame(() => void fitView({ padding: 0.2, duration: 250 }))
+  }
+  function queueAllShots() {
+    if (!shots.length) return
+    setQueuedShots(shots.map((shot) => shot.id))
+    setTab('video')
+  }
+  function toggleShot(shotId: string) {
+    setQueuedShots((items) =>
+      items.includes(shotId)
+        ? items.filter((id) => id !== shotId)
+        : [...items, shotId],
+    )
+  }
+  async function submitVideoQueue(shotIds = queuedShots) {
+    if (!w || submittingShots || shotIds.length === 0 || !isDesktop) return
+    setSubmittingShots(true)
+    c.setError('')
+    try {
+      await c.save(w)
+      const config = await api.getComfyUiConfig()
+      if (!config.workflowJson.trim())
+        throw new Error('请先在模型连接中粘贴并保存 ComfyUI API 工作流模板。')
+      for (const shotId of shotIds) {
+        const jobKey = `${w.id}:${shotId}`
+        if (
+          comfyJobs[jobKey]?.status === 'queued' ||
+          comfyJobs[jobKey]?.status === 'running'
+        )
+          continue
+        const shot = shots.find((item) => item.id === shotId)
+        if (!shot) continue
+        const job = await api.queueComfyUiJob(
+          config.workflowJson,
+          shot.videoPrompt,
+          '',
+          w.id,
+          shot.id,
+        )
+        setComfyJobs((current) => ({ ...current, [`${w.id}:${shotId}`]: job }))
+      }
+    } catch (error) {
+      c.setError(api.errorMessage(error))
+    } finally {
+      setSubmittingShots(false)
+    }
+  }
   const storyboards = w.nodes.filter(
     (n) => n.kind === 'storyboard' && n.output && 'shots' in n.output.value,
+  )
+  const shots = storyboards.flatMap((node) =>
+    node.output && 'shots' in node.output.value ? node.output.value.shots : [],
+  )
+  const totalShotDuration = shots.reduce(
+    (total, shot) => total + shot.duration,
+    0,
   )
   return (
     <div
@@ -291,6 +468,7 @@ function WorkflowEditor({
               if (next) {
                 void c.selectProject(next)
                 setSelected([])
+                setQueuedShots([])
               }
             }}
           >
@@ -306,6 +484,7 @@ function WorkflowEditor({
             onClick={() => {
               void c.selectProject(makeWorkflow())
               setSelected([])
+              setQueuedShots([])
             }}
           >
             ＋ 新建工作流
@@ -367,13 +546,27 @@ function WorkflowEditor({
             disabled={!isDesktop}
             onClick={() => setConfirmRun({})}
           >
-            ▶ 运行工作流
+            ▶ 自动编剧与拆镜
           </button>
         )}
       </div>
       {!isDesktop && (
         <div className="preview-strip">
-          浏览器画布预览 · 支持编辑和本机保存。真实模型调用请在桌面应用中运行。
+          浏览器画布预览 · 可编辑并本机保存。模型生成和 ComfyUI
+          视频任务需使用桌面版。
+        </div>
+      )}
+      {providers.length === 0 && (
+        <div className="workflow-notice workflow-start-guide" role="status">
+          <div>
+            <strong>第一次使用？先连接一个文字模型。</strong>
+            <p>
+              故事编剧和分镜导演需要文字模型；连接后，在左侧选中创作需求节点写主题，再依次运行故事和分镜。
+            </p>
+          </div>
+          <button className="small-button" onClick={onModels}>
+            配置模型连接
+          </button>
         </div>
       )}
       {c.error && (
@@ -408,10 +601,20 @@ function WorkflowEditor({
             </button>
           ))}
           <div className="library-divider" />
-          <p className="eyebrow">即将接入</p>
-          <div className="future-node">▧ 图片生成</div>
-          <div className="future-node">▷ 视频生成</div>
-          <div className="future-node">▤ 素材与合成</div>
+          <p className="eyebrow">能力说明</p>
+          <div className="future-node" title="当前版本尚未提供图片生成">
+            ▧ 图片生成 · 尚未接入
+          </div>
+          <button
+            className="library-node library-video-entry"
+            onClick={() => setTab('video')}
+            aria-label="打开下方视频工作流"
+          >
+            <span className="library-mark">▷</span>
+            <strong>视频任务队列</strong>
+            <small>分镜生成后在下方提交</small>
+          </button>
+          <div className="future-node">▤ 素材导入与剪辑 · 尚未接入</div>
           <p className="field-hint">先打磨故事，再让每一帧发生。</p>
         </aside>
         <div
@@ -479,10 +682,11 @@ function WorkflowEditor({
             onMoveEnd={(_, viewport) => {
               if (!busy) c.change({ ...w, viewport }, false)
             }}
+            onInit={(instance) => {
+              void instance.setViewport(w.viewport)
+            }}
             minZoom={0.2}
             maxZoom={1.5}
-            fitView
-            fitViewOptions={{ padding: 0.16 }}
           >
             <Background gap={22} size={1} color="var(--border)" />
             <Controls showInteractive={false} />
@@ -494,6 +698,13 @@ function WorkflowEditor({
             />
           </ReactFlow>
           <div className="canvas-tools">
+            <button
+              className="small-button"
+              disabled={busy}
+              onClick={autoLayout}
+            >
+              自动排版
+            </button>
             <button
               className="small-button"
               onClick={() => void fitView({ padding: 0.2, duration: 250 })}
@@ -556,12 +767,22 @@ function WorkflowEditor({
             分镜故事板
           </button>
           <button
+            className={tab === 'video' ? 'active' : ''}
+            onClick={() => setTab('video')}
+          >
+            视频工作流 <span>{queuedShots.length}</span>
+          </button>
+          <button
             className={tab === 'runs' ? 'active' : ''}
             onClick={() => setTab('runs')}
           >
             运行记录 <span>{c.runs.length}</span>
           </button>
-          <small>结果按版本保留在运行记录中</small>
+          <small>
+            {shots.length
+              ? `${shots.length} 个镜头 · ${totalShotDuration} 秒`
+              : '先运行分镜节点'}
+          </small>
         </div>
         {tab === 'shots' ? (
           <div className="storyboard-strip">
@@ -595,6 +816,144 @@ function WorkflowEditor({
                 </div>
               </div>
             )}
+          </div>
+        ) : tab === 'video' ? (
+          <div className="video-workflow">
+            <div className="video-workflow-heading">
+              <div>
+                <strong>逐镜头视频制作</strong>
+                <p>
+                  每个镜头可单独入队。ComfyUI
+                  模板接收视频动作提示词；首帧图片尚未上传到生成流程。
+                </p>
+              </div>
+              <div className="form-actions">
+                <button
+                  className="small-button"
+                  disabled={!shots.length}
+                  onClick={queueAllShots}
+                >
+                  加入全部镜头
+                </button>
+                <button
+                  className="small-button"
+                  disabled={!shots.length}
+                  onClick={() => exportShotList(w.name, shots)}
+                >
+                  导出镜头清单 CSV
+                </button>
+                <button
+                  className="button primary"
+                  disabled={!isDesktop || !shots.length || submittingShots}
+                  onClick={() =>
+                    void submitVideoQueue(shots.map((shot) => shot.id))
+                  }
+                >
+                  {submittingShots
+                    ? '提交中…'
+                    : `提交全部镜头（${shots.length}）`}
+                </button>
+                <button
+                  className="button secondary"
+                  disabled={
+                    !isDesktop || !queuedShots.length || submittingShots
+                  }
+                  onClick={() => void submitVideoQueue()}
+                >
+                  {`提交选中队列（${queuedShots.length}）`}
+                </button>
+              </div>
+            </div>
+            {!shots.length ? (
+              <div className="storyboard-empty">
+                <span>▷</span>
+                <div>
+                  <strong>先生成分镜，再逐镜头准备视频。</strong>
+                  <p>
+                    分镜输出包含画面描述、运镜、首帧提示词和视频动作提示词。
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="video-shot-list">
+                {storyboards.flatMap((node) =>
+                  node.output && 'shots' in node.output.value
+                    ? node.output.value.shots.map((shot, index) => (
+                        <article
+                          className="video-shot-card"
+                          key={`${node.id}-${shot.id}`}
+                        >
+                          <div className="video-shot-meta">
+                            <span className="badge">镜头 {index + 1}</span>
+                            <strong>{shot.title}</strong>
+                            <span>{shot.duration} 秒</span>
+                            <span className="badge">
+                              {comfyJobs[`${w.id}:${shot.id}`]
+                                ? {
+                                    queued: '排队中',
+                                    running: '生成中',
+                                    succeeded: '已完成',
+                                    failed: '失败',
+                                  }[comfyJobs[`${w.id}:${shot.id}`]!.status]
+                                : node.stale
+                                  ? '分镜待更新'
+                                  : '待生成视频'}
+                            </span>
+                          </div>
+                          <p>{shot.description}</p>
+                          <div className="video-prompts">
+                            <section>
+                              <h3>首帧画面提示词</h3>
+                              <p>{shot.imagePrompt}</p>
+                            </section>
+                            <section>
+                              <h3>视频动作与运镜提示词</h3>
+                              <p>{shot.videoPrompt}</p>
+                            </section>
+                          </div>
+                          <div className="video-shot-actions">
+                            <small className="field-hint">
+                              {shot.id} · {shot.camera}
+                            </small>
+                            <button
+                              className={`small-button ${queuedShots.includes(shot.id) ? 'is-queued' : ''}`}
+                              onClick={() => toggleShot(shot.id)}
+                            >
+                              {queuedShots.includes(shot.id)
+                                ? '已加入视频队列'
+                                : '加入视频队列'}
+                            </button>
+                          </div>
+                          {comfyJobs[`${w.id}:${shot.id}`]?.error && (
+                            <p className="workflow-error">
+                              {comfyJobs[`${w.id}:${shot.id}`]!.error}
+                            </p>
+                          )}
+                          {!!comfyJobs[`${w.id}:${shot.id}`]?.outputs
+                            .length && (
+                            <div className="comfy-output-list">
+                              {comfyJobs[`${w.id}:${shot.id}`]!.outputs.map(
+                                (output) => (
+                                  <span
+                                    className="badge"
+                                    key={`${output.subfolder}/${output.filename}`}
+                                  >
+                                    {output.filename}
+                                  </span>
+                                ),
+                              )}
+                            </div>
+                          )}
+                        </article>
+                      ))
+                    : [],
+                )}
+              </div>
+            )}
+            <p className="workflow-notice">
+              任务会逐镜头提交至本机 ComfyUI
+              并轮询状态。生成产物目前只显示服务器返回的文件名，不会自动下载到素材库；首帧上传、文件预览、版本管理和成片合成尚未实现。
+            </p>
           </div>
         ) : (
           <div className="run-history">
@@ -661,7 +1020,7 @@ function WorkflowEditor({
           >
             <p className="eyebrow">READY TO CREATE</p>
             <h2 id="run-title">
-              {confirmRun.target ? '运行选中节点' : '运行整个工作流'}
+              {confirmRun.target ? '运行选中节点' : 'AI 自动编剧与拆镜'}
             </h2>
             <p>
               {confirmRun.target

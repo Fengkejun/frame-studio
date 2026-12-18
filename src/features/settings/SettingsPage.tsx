@@ -89,7 +89,8 @@ export function SettingsPage({
         <span className="version-badge">v{packageInfo.version}</span>
       </section>
       <p className="footnote">
-        当前版本提供桌面基础与界面设置。工作流画布、模型配置和视频生成功能将在后续接入。
+        当前已提供工作流画布、文本模型配置、故事与分镜生成，以及 ComfyUI
+        视频任务提交。图片生成、视频文件导入、素材预览和剪辑合成尚未接入。
       </p>
     </div>
   )

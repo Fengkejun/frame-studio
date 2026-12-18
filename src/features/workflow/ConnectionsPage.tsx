@@ -28,11 +28,28 @@ export function ConnectionsPage({
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [deleting, setDeleting] = useState(false)
+  const [comfyUrl, setComfyUrl] = useState('http://127.0.0.1:8188')
+  const [comfyWorkflow, setComfyWorkflow] = useState('')
+  const [comfyPending, setComfyPending] = useState(false)
+  const [comfyMessage, setComfyMessage] = useState('')
+  const [comfyError, setComfyError] = useState('')
+  const [device, setDevice] = useState<api.DeviceInfo | null>(null)
+  const [deviceError, setDeviceError] = useState('')
+  const [devicePending, setDevicePending] = useState(false)
+  const [manualVram, setManualVram] = useState('')
+  const [manualRam, setManualRam] = useState('')
   useEffect(() => {
     api
       .listProviders()
       .then(setProviders)
       .catch((e: unknown) => setError(api.errorMessage(e)))
+    api
+      .getComfyUiConfig()
+      .then((config) => {
+        setComfyUrl(config.baseUrl)
+        setComfyWorkflow(config.workflowJson)
+      })
+      .catch((e: unknown) => setComfyError(api.errorMessage(e)))
   }, [])
   const locked = !isDesktop || pending || busy
   const exists = providers.some((p) => p.id === form.id)
@@ -94,6 +111,52 @@ export function ConnectionsPage({
       setPending(false)
     }
   }
+  const detectedVram =
+    device?.gpus.reduce((max, gpu) => Math.max(max, gpu.vramGb ?? 0), 0) ?? 0
+  const vramGb = Number(manualVram) || detectedVram
+  const ramGb = Number(manualRam) || device?.memoryGb || 0
+  const modelAdvice = !vramGb
+    ? [
+        {
+          title: '先检测硬件',
+          detail: '读取显卡、显存和系统内存；也可手动输入显存。',
+        },
+      ]
+    : vramGb >= 24
+      ? [
+          {
+            title: '高显存视频工作流',
+            detail:
+              '可尝试 Wan 14B 等视频模型；模型量化、分辨率与帧数仍决定实际显存需求。',
+          },
+          {
+            title: '轻量视频工作流',
+            detail: 'Wan 1.3B 或 LTX 系列更适合快速试跑和较低分辨率。',
+          },
+        ]
+      : vramGb >= 12
+        ? [
+            {
+              title: '轻量视频工作流',
+              detail:
+                '优先尝试 Wan 1.3B 或 LTX 系列；14B 通常需量化、低分辨率或显存卸载。',
+            },
+          ]
+        : vramGb >= 8
+          ? [
+              {
+                title: '低显存视频工作流',
+                detail:
+                  '从 Wan 1.3B 的低分辨率/低帧数配置开始；关闭其他占显存应用。',
+              },
+            ]
+          : [
+              {
+                title: '显存受限',
+                detail:
+                  '本地视频生成可能失败或很慢；当前应用仅支持向 ComfyUI 提交视频任务，尚未接入图片生成。',
+              },
+            ]
   const dirty =
     exists &&
     JSON.stringify(providers.find((p) => p.id === form.id)) !==
@@ -150,11 +213,6 @@ export function ConnectionsPage({
               </span>
             </button>
           ))}
-          <div className="connection-roadmap">
-            <span className="eyebrow">NEXT CHAPTER</span>
-            <p>图片与视频连接</p>
-            <small>ComfyUI 与云端媒体适配器将在下一阶段接入。</small>
-          </div>
         </section>
         <section className="connection-editor">
           <div className="panel-heading">
@@ -289,6 +347,271 @@ export function ConnectionsPage({
           )}
         </section>
       </div>
+      <section className="connection-editor media-connection-editor">
+        <div className="panel-heading">
+          <h2>ComfyUI 本地媒体服务</h2>
+          <span className="badge">视频任务连接</span>
+        </div>
+        <p className="section-description">
+          配置本机 ComfyUI
+          服务地址并测试状态接口。此连接仅访问本机回环地址，不会提交工作流或开始生成。
+        </p>
+        {!isDesktop && (
+          <p className="workflow-notice">
+            浏览器预览不会保存 ComfyUI 配置或连接本地服务，请在桌面应用中设置。
+          </p>
+        )}
+        <div className="device-setup-card">
+          <div className="panel-heading">
+            <h3>设备检测与模型建议</h3>
+            <button
+              className="small-button"
+              disabled={!isDesktop || devicePending}
+              onClick={() => {
+                setDevicePending(true)
+                setDeviceError('')
+                void api
+                  .scanDevice()
+                  .then((result) => {
+                    setDevice(result)
+                    setManualRam(result.memoryGb?.toFixed(0) ?? '')
+                    setManualVram(
+                      String(
+                        Math.max(
+                          0,
+                          ...result.gpus.map((gpu) => gpu.vramGb ?? 0),
+                        ),
+                      ),
+                    )
+                  })
+                  .catch((error: unknown) =>
+                    setDeviceError(api.errorMessage(error)),
+                  )
+                  .finally(() => setDevicePending(false))
+              }}
+            >
+              {devicePending ? '检测中…' : '自动检测设备'}
+            </button>
+          </div>
+          {device && (
+            <div className="device-summary">
+              <p>
+                <strong>系统 / 处理器：</strong>
+                {device.os} · {device.cpu}
+              </p>
+              <p>
+                <strong>系统内存：</strong>
+                {device.memoryGb
+                  ? `${device.memoryGb.toFixed(0)} GB`
+                  : '未检测到'}
+              </p>
+              <p>
+                <strong>显卡：</strong>
+                {device.gpus.length
+                  ? device.gpus
+                      .map(
+                        (gpu) =>
+                          `${gpu.name}${gpu.vramGb ? `（${gpu.vramGb.toFixed(1)} GB 显存）` : '（显存未知）'}`,
+                      )
+                      .join('；')
+                  : '未检测到'}
+              </p>
+              {device.notes.map((note) => (
+                <small key={note}>{note}</small>
+              ))}
+            </div>
+          )}
+          {deviceError && (
+            <p className="workflow-error" role="alert">
+              {deviceError}
+            </p>
+          )}
+          <div className="device-manual-inputs">
+            <label className="field">
+              手动校正显卡专用显存（GB）
+              <input
+                type="number"
+                min="0"
+                max="256"
+                step="0.5"
+                value={manualVram}
+                onChange={(event) => setManualVram(event.target.value)}
+                placeholder="例如 12"
+              />
+            </label>
+            <label className="field">
+              手动校正系统内存（GB）
+              <input
+                type="number"
+                min="0"
+                max="2048"
+                step="1"
+                value={manualRam}
+                onChange={(event) => setManualRam(event.target.value)}
+                placeholder="例如 32"
+              />
+            </label>
+          </div>
+          <div className="model-advice-list">
+            <strong>
+              当前建议 {vramGb > 0 ? `· ${vramGb.toFixed(1)} GB 显存` : ''}
+            </strong>
+            {modelAdvice.map((item) => (
+              <p key={item.title}>
+                <b>{item.title}</b>：{item.detail}
+              </p>
+            ))}
+            {ramGb > 0 && ramGb < 16 && (
+              <p>
+                系统内存约 {ramGb.toFixed(0)}{' '}
+                GB；大型视频模型可能需要更多内存或使用显存卸载。
+              </p>
+            )}
+          </div>
+          <div className="form-actions">
+            <a
+              className="button primary"
+              href="https://github.com/Comfy-Org/workflow_templates/raw/refs/heads/main/templates/text_to_video_wan.json"
+              target="_blank"
+              rel="noreferrer"
+            >
+              下载官方 Wan 2.1 视频工作流（1.3B）
+            </a>
+            <a
+              className="button secondary"
+              href="https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged"
+              target="_blank"
+              rel="noreferrer"
+            >
+              查看官方模型仓库
+            </a>
+          </div>
+          <p className="field-hint">
+            官方工作流是可导入 ComfyUI 的 JSON，不包含权重本体；模板包含
+            Comfy-Org 提供的模型文件来源信息。下载后在 ComfyUI
+            中打开该工作流，若版本支持，会提示获取缺失模型（总计约 9.8
+            GB，请先确认磁盘空间）。若没有自动下载提示，可按工作流中的模型文件名及仓库目录手动放入
+            models/diffusion_models、models/text_encoders 和 models/vae。该 1.3B
+            工作流是较轻量的起点，分辨率与帧数仍会显著影响显存占用。要在本应用逐镜头队列中使用，请先在
+            ComfyUI 中以 API 格式导出，再将正向提示词替换为 {'{{prompt}}'}{' '}
+            并粘贴到下方模板框；原始官方下载工作流是画布格式，不能直接提交到
+            /prompt 接口。
+          </p>
+          <div className="form-actions">
+            <a
+              className="button primary"
+              href="https://comfy.org/download"
+              target="_blank"
+              rel="noreferrer"
+            >
+              前往 ComfyUI 官方安装器
+            </a>
+            <a
+              className="button secondary"
+              href="https://docs.comfy.org/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              查看官方模型与工作流指南
+            </a>
+          </div>
+          <p className="field-hint">
+            ComfyUI
+            官方安装器会在安装确认页检测设备、选择适配构建并显示下载体积；本应用不会代替你执行安装。模型推荐仅按显存给出起点，量化、分辨率、帧数和自定义节点会改变硬件需求。模型下载和许可条款请在官方工作流/模型来源处确认。
+          </p>
+        </div>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            setComfyPending(true)
+            setComfyError('')
+            setComfyMessage('')
+            void api
+              .saveComfyUiConfig({
+                baseUrl: comfyUrl,
+                workflowJson: comfyWorkflow,
+              })
+              .then(() => setComfyMessage('ComfyUI 地址已保存到本机。'))
+              .catch((e: unknown) => setComfyError(api.errorMessage(e)))
+              .finally(() => setComfyPending(false))
+          }}
+        >
+          <fieldset
+            className="plain-fieldset"
+            disabled={locked || comfyPending}
+          >
+            <label className="field">
+              本地 API 地址
+              <input
+                type="url"
+                required
+                value={comfyUrl}
+                placeholder="http://127.0.0.1:8188"
+                onChange={(event) => setComfyUrl(event.target.value)}
+              />
+              <small>仅允许 localhost、127.0.0.1 或 ::1 的 HTTP 地址。</small>
+            </label>
+            <label className="field">
+              ComfyUI API 工作流模板
+              <textarea
+                rows={12}
+                className="code-input"
+                maxLength={2_000_000}
+                value={comfyWorkflow}
+                placeholder={
+                  '粘贴 ComfyUI「Save (API Format)」导出的 JSON 工作流，并将正面提示词文本替换为 {{prompt}}；可选使用 {{negative_prompt}}。'
+                }
+                onChange={(event) => setComfyWorkflow(event.target.value)}
+              />
+              <small>
+                模板 JSON
+                保存在本机数据库。任务提交时，应用会替换这两个占位符并使用
+                ComfyUI 的 /prompt 接口。
+              </small>
+            </label>
+            <div className="form-actions">
+              <button
+                className="button primary"
+                type="submit"
+                disabled={!isDesktop}
+              >
+                保存 ComfyUI 地址
+              </button>
+              <button
+                className="button secondary"
+                type="button"
+                disabled={!isDesktop || comfyPending}
+                onClick={() => {
+                  setComfyPending(true)
+                  setComfyError('')
+                  setComfyMessage('')
+                  void api
+                    .testComfyUiConnection()
+                    .then(setComfyMessage)
+                    .catch((e: unknown) => setComfyError(api.errorMessage(e)))
+                    .finally(() => setComfyPending(false))
+                }}
+              >
+                测试本地服务
+              </button>
+            </div>
+          </fieldset>
+        </form>
+        {comfyError && (
+          <p className="workflow-error" role="alert">
+            {comfyError}
+          </p>
+        )}
+        {comfyMessage && (
+          <p className="workflow-notice" role="status">
+            {comfyMessage}
+          </p>
+        )}
+        <p className="field-hint">
+          当前支持安全的本地 ComfyUI
+          地址配置、模板映射、逐镜头任务提交与状态恢复；模型由官方安装器和模型来源管理。本机视频文件下载、素材预览、版本管理和成片合成仍待实现。
+        </p>
+      </section>
     </div>
   )
 }

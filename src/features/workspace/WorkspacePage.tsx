@@ -6,10 +6,12 @@ export function WorkspacePage({
   status,
   onRetry,
   onWorkflow,
+  onConnections,
 }: {
   status: RuntimeStatus
   onRetry: () => void
   onWorkflow: () => void
+  onConnections: () => void
 }) {
   return (
     <div className="workspace-page">
@@ -60,34 +62,61 @@ export function WorkspacePage({
         <section className="next-section" aria-labelledby="next-title">
           <div className="section-heading">
             <div>
-              <p className="eyebrow">WHAT'S NEXT</p>
-              <h2 id="next-title">创作空间，正在准备</h2>
+              <p className="eyebrow">START HERE</p>
+              <h2 id="next-title">从想法到短视频</h2>
             </div>
-            <span className="badge">下一阶段</span>
+            <span className="badge">新手流程</span>
           </div>
           <p className="section-description">
-            围绕故事组织素材，让每个镜头都有自己的位置。
+            你只需提供创意或剧本。AI
+            会自动编写故事、拆分镜头并生成画面与运镜提示词；确认后即可批量提交视频任务。
           </p>
-          <button className="coming-row coming-row-button" onClick={onWorkflow}>
-            <span className="feature-symbol">
-              <Icon name="workflow" />
-            </span>
+          <button
+            className="coming-row coming-row-button"
+            onClick={onConnections}
+          >
+            <span className="feature-symbol">1</span>
             <div>
-              <h3>工作流画布</h3>
-              <p>节点编排、素材连接与逐步执行</p>
+              <h3>连接文本模型</h3>
+              <p>添加 Ollama 或兼容 OpenAI 的模型，供编剧和分镜节点调用。</p>
             </div>
-            <span className="coming-label">待接入</span>
+            <span className="coming-label">开始设置 →</span>
           </button>
-          <div className="coming-row">
-            <span className="feature-symbol">
-              <Icon name="asset" />
-            </span>
+          <button className="coming-row coming-row-button" onClick={onWorkflow}>
+            <span className="feature-symbol">2</span>
             <div>
-              <h3>项目与素材</h3>
-              <p>故事、角色和镜头的统一管理</p>
+              <h3>写下创意，AI 自动编剧和拆镜</h3>
+              <p>
+                在创作需求中描述主题、人物和风格；运行整个工作流后，AI
+                会生成剧情、镜头切换与视频提示词，无需导演经验。
+              </p>
             </div>
-            <span className="coming-label">待接入</span>
-          </div>
+            <span className="coming-label">打开画布 →</span>
+          </button>
+          <button
+            className="coming-row coming-row-button"
+            onClick={onConnections}
+          >
+            <span className="feature-symbol">3</span>
+            <div>
+              <h3>准备 ComfyUI 视频模型</h3>
+              <p>
+                按设备建议安装 ComfyUI，并下载官方 Wan 示例工作流及所需模型。
+              </p>
+            </div>
+            <span className="coming-label">查看准备步骤 →</span>
+          </button>
+          <button className="coming-row coming-row-button" onClick={onWorkflow}>
+            <span className="feature-symbol">4</span>
+            <div>
+              <h3>逐镜头提交视频</h3>
+              <p>在视频工作流选择镜头并提交到本机 ComfyUI。</p>
+            </div>
+            <span className="coming-label">打开画布 →</span>
+          </button>
+          <p className="footnote">
+            当前支持故事、分镜和视频任务提交；图片生成、视频文件导入与剪辑合成尚未接入。
+          </p>
         </section>
         <RuntimePanel status={status} onRetry={onRetry} />
       </div>

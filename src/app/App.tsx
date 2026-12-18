@@ -106,6 +106,7 @@ export function App() {
               status={status}
               onRetry={retry}
               onWorkflow={() => setPage('workflow')}
+              onConnections={() => setPage('connections')}
             />
           ) : page === 'workflow' ? (
             <WorkflowPage

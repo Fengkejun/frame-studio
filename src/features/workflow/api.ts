@@ -48,6 +48,60 @@ export const removeProvider = (id: string): Promise<void> =>
   invoke('remove_provider', { id })
 export const testProvider = (id: string): Promise<string> =>
   invoke('test_provider', { id })
+export interface DeviceInfo {
+  os: string
+  cpu: string
+  memoryGb: number | null
+  gpus: { name: string; vendor: string; vramGb: number | null }[]
+  notes: string[]
+}
+export const scanDevice = (): Promise<DeviceInfo> =>
+  isDesktop
+    ? invoke('scan_device')
+    : Promise.reject(new Error('设备信息扫描仅在桌面应用中可用'))
+export interface ComfyUiConfig {
+  baseUrl: string
+  workflowJson: string
+}
+export interface ComfyJob {
+  promptId: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed'
+  outputs: { filename: string; subfolder: string; mediaType: string }[]
+  error: string
+}
+export const getComfyUiConfig = (): Promise<ComfyUiConfig> =>
+  isDesktop
+    ? invoke('get_comfyui_config')
+    : Promise.resolve({ baseUrl: 'http://127.0.0.1:8188', workflowJson: '' })
+export const saveComfyUiConfig = (config: ComfyUiConfig): Promise<void> =>
+  invoke('save_comfyui_config', { config })
+export const testComfyUiConnection = (): Promise<string> =>
+  invoke('test_comfyui_connection')
+export const queueComfyUiJob = (
+  workflowJson: string,
+  prompt: string,
+  negativePrompt: string,
+  workflowId: string,
+  shotId: string,
+): Promise<ComfyJob> =>
+  invoke('queue_comfyui_job', {
+    workflowJson,
+    prompt,
+    negativePrompt,
+    workflowId,
+    shotId,
+  })
+export interface ComfyJobRecord {
+  workflowId: string
+  shotId: string
+  job: ComfyJob
+}
+export const listComfyUiJobs = (
+  workflowId: string,
+): Promise<ComfyJobRecord[]> =>
+  isDesktop ? invoke('list_comfyui_jobs', { workflowId }) : Promise.resolve([])
+export const getComfyUiJob = (promptId: string): Promise<ComfyJob> =>
+  invoke('get_comfyui_job', { promptId })
 export const listRuns = (workflowId: string): Promise<RunRecord[]> =>
   isDesktop ? invoke('list_runs', { workflowId }) : Promise.resolve([])
 export const getRun = (id: string): Promise<RunRecord> =>

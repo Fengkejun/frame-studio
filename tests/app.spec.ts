@@ -16,9 +16,16 @@ test('browser preview opens the editable workflow canvas without fabricating nat
   await page.getByRole('button', { name: '工作流', exact: true }).click()
   await expect(page.getByRole('heading', { name: '工作流画布' })).toBeVisible()
   await expect(
-    page.getByRole('button', { name: '▶ 运行工作流' }),
+    page.getByRole('button', { name: '▶ 自动编剧与拆镜' }),
   ).toBeDisabled()
   await expect(page.getByRole('heading', { name: '故事编剧' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '自动排版' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '适应画布' })).toBeVisible()
+  await expect(page.getByText('图片生成 · 尚未接入')).toBeVisible()
+  await page.getByRole('button', { name: '打开下方视频工作流' }).click()
+  await expect(page.getByText('逐镜头视频制作')).toBeVisible()
+  await expect(page.getByText('先生成分镜，再逐镜头准备视频。')).toBeVisible()
+  await expect(page.getByText(/任务会逐镜头提交至本机 ComfyUI/)).toBeVisible()
   await page.getByRole('button', { name: '提示词助手' }).click()
   await expect(page.getByRole('heading', { name: '工作流画布' })).toBeVisible()
   await page.screenshot({
@@ -32,6 +39,40 @@ test('browser preview opens the editable workflow canvas without fabricating nat
     ),
   ).toBe(true)
   expect(errors).toEqual([])
+})
+
+test('ComfyUI local connection is exposed without claiming media generation is ready', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: '模型连接', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: 'ComfyUI 本地媒体服务' }),
+  ).toBeVisible()
+  await expect(page.getByLabel('本地 API 地址')).toHaveValue(
+    'http://127.0.0.1:8188',
+  )
+  await expect(
+    page.getByRole('button', { name: '测试本地服务' }),
+  ).toBeDisabled()
+  await expect(page.getByLabel('ComfyUI API 工作流模板')).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: '设备检测与模型建议' }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: '自动检测设备' }),
+  ).toBeDisabled()
+  await expect(
+    page.getByRole('link', { name: '前往 ComfyUI 官方安装器' }),
+  ).toHaveAttribute('href', 'https://comfy.org/download')
+  await expect(
+    page.getByRole('link', { name: '下载官方 Wan 2.1 视频工作流（1.3B）' }),
+  ).toHaveAttribute(
+    'href',
+    'https://github.com/Comfy-Org/workflow_templates/raw/refs/heads/main/templates/text_to_video_wan.json',
+  )
+  await expect(page.getByText(/总计约 9.8 GB/)).toBeVisible()
+  await expect(page.getByText(/本机视频文件下载、素材预览/)).toBeVisible()
 })
 
 test('theme selection survives a reload and system preference updates live', async ({
@@ -89,6 +130,6 @@ test('browser canvas persists graph edits and rejects native execution honestly'
     '雨夜书店分镜',
   )
   await expect(
-    page.getByRole('button', { name: '▶ 运行工作流' }),
+    page.getByRole('button', { name: '▶ 自动编剧与拆镜' }),
   ).toBeDisabled()
 })
